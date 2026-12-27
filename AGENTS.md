@@ -1,0 +1,71 @@
+# Working on this repository
+
+`@squeezekit/vite-plugin-squeeze-video` is a Vite plugin that makes videos smaller. This file is for people and AI agents who change it. To use it, read [README.md](README.md).
+
+## Commands
+
+```bash
+npm install
+npm test                                     # all tests, which need ffmpeg with libsvtav1, libx264 and libvmaf
+npx vp test run test/encode.test.ts          # one file
+npm run check                                # formatting, lint and types
+npm run fix                                  # fix formatting and lint
+npm run build                                # dist/, with tsdown
+node playground/build.mjs                    # a page as five kinds of browsers see it, after npm run build
+node playground/compare.mjs video.mp4        # a page to see the difference
+```
+
+Run `npm run check` and `npm test` before you say that something is done. After changes to encoders or markup, also open all pages of the playground in Chrome and in Safari. `window.report` has the numbers: `pictures` have to be much smaller than `other`, or a jump leads to the wrong picture.
+
+## Code
+
+| File             | Task                                                                          |
+| ---------------- | ----------------------------------------------------------------------------- |
+| `src/index.ts`   | Entry. Returns three Vite plugins: scripts and HTML, components, and output   |
+| `src/tools.ts`   | What the `squeezekit` command uses from this package                          |
+| `src/options.ts` | Option types with their editor documentation, defaults and checks             |
+| `src/context.ts` | What the steps share in one build, the cache, and when an original stays      |
+| `src/analyze.ts` | Reads what ffmpeg says about a video                                          |
+| `src/plan.ts`    | Decides on the size, the sound and the whole pictures of a new file           |
+| `src/search.ts`  | Finds the strongest compression that looks like the original                  |
+| `src/encode.ts`  | The settings of ffmpeg                                                        |
+| `src/mp4.ts`     | Moves the index of MP4 files, removes notes, repairs AV1, and reads the codec |
+| `src/poster.ts`  | The first picture as an image                                                 |
+| `src/markup.ts`  | Changes `<video>` elements, the same for all file types                       |
+| `src/report.ts`  | What is printed during and after a build                                      |
+| `playground/`    | Plays built videos and compares them with the originals                       |
+
+`@squeezekit/core` finds elements in HTML, JSX, Vue and Svelte, it finds ffmpeg, and it encodes images.
+
+## Rules
+
+- The license is BUSL-1.1, see [the license in simple words](https://github.com/squeezekit/vite-plugin-squeeze-images/blob/main/docs/license.md). Do not call the project open source. Do not copy code from other projects, because company licenses are sold.
+- Do not change the terms in `LICENSE` below the parameters. The Business Source License forbids it.
+- ffmpeg is a program of the user. Never bring it along, and never let a build fail because it is missing.
+- Leave an element or a file as it is when something about it is unusual, and say why in the report.
+- Videos for tests are made by code. Do not add recordings to the repository.
+- Only add dependencies that are maintained and have a permissive license, such as MIT or Apache 2.0.
+- Never delete files from the cache of a user.
+- Write short sentences in simple English.
+
+## Things that are easy to get wrong
+
+- ffmpeg writes a wrong `sdtp` list into AV1 files. Safari and QuickTime then stop at one picture after a jump, and Chrome does not. `repairAv1` in `src/mp4.ts` removes it. Without a look at the pictures in Safari, nobody would notice.
+- Safari only plays AV1 with a chip for it, so it says yes on one device and no on another. `AV1` in `src/context.ts` does not contain it.
+- Old browsers ignore `media` on videos and take the first file they can play. The large files have to come first.
+- VMAF likes smooth pictures. It says that everything is fine when skin loses its texture. `careful` in `src/encode.ts` is the limit, chosen by eye. Look at enlarged faces before you change it.
+- VMAF compares pictures by their time. Rounding makes it compare the wrong ones at 29.97 pictures per second, so `NUMBERED` gives each one a number.
+- H.264 files depend on the number of threads, so it is always 8. AV1 files do not.
+- The VP9 decoder of ffmpeg ignores `-skip_frame nokey`. `src/analyze.ts` counts whole pictures with a filter for packets.
+- Browsers guess the colors of an H.264 video from its size when the file does not say them. Chrome and Firefox take SD below 720 rows, and Apple's decoder only below about 480. AV1 files get no guess. So `plan.ts` writes the colors into AV1 files and into smaller versions, but not into H.264 files of the same size.
+- ffmpeg needs a real file for MP4, because it goes back to the start to write the index.
+- The key of the cache has no version of ffmpeg on purpose. Raise `VERSION` in `src/context.ts` when the same options give other files. Also delete the cache of the playground, or you look at old files.
+- Names such as `Lavf` or `Lavc` in a file change with every version of ffmpeg. `PLAIN` in `src/encode.ts` removes them.
+- Vue turns `<video src>` and `<video poster>` into imports. `Dialect.accepts` knows this.
+- Vue names scoped styles by the code of a component, so it gets the short name of a file and not the path of the cache.
+- A hidden window of WebKit does not finish a jump in a video that played by itself, also with originals. The playground opens such videos again.
+- Vite copies only one of several files with the same content. Tests need different videos.
+- Somebody can use the plugin twice. `created` in `src/context.ts` knows the files of all instances.
+- `sideEffects: false` in `package.json` also counts for files in this folder. The playground has its own `package.json`, or its pages would be empty.
+
+`docs/options.md` has to match `src/options.ts`. `test/docs.test.ts` checks this, and also examples and links in the documents.

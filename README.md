@@ -1,0 +1,113 @@
+<img src="https://raw.githubusercontent.com/squeezekit/vite-plugin-squeeze-video/main/.github/brand/icon.svg" width="96" height="96" alt="" />
+
+# @squeezekit/vite-plugin-squeeze-video
+
+Makes the videos of a Vite project smaller, without a visible difference. You use your files as always, and the build does the rest.
+
+_Part of [SqueezeKit](https://github.com/squeezekit), a family of Vite plugins that make websites lighter._
+
+**Free for personal projects and small companies.** Companies with more than US $500,000 a year or more than 50 people [need a license](https://github.com/squeezekit/vite-plugin-squeeze-images/blob/main/docs/license.md).
+
+## Install
+
+```bash
+npm install -D @squeezekit/vite-plugin-squeeze-video
+```
+
+Then add the plugin to your Vite config:
+
+```ts
+import { defineConfig } from 'vite'
+import squeezeVideo from '@squeezekit/vite-plugin-squeeze-video'
+
+export default defineConfig({
+  plugins: [squeezeVideo()],
+})
+```
+
+It needs Vite 8 or later (or Vite+) and Node.js 26 or later.
+
+It also needs [ffmpeg](https://ffmpeg.org), which you install yourself:
+
+| System  | Command                   |
+| ------- | ------------------------- |
+| macOS   | `brew install ffmpeg`     |
+| Windows | `winget install ffmpeg`   |
+| Ubuntu  | `sudo apt install ffmpeg` |
+
+Without ffmpeg, the build still works. Videos then stay as they are, and MP4 files only start faster.
+
+**The first build takes long.** On a computer with 10 processor cores, a video of 20 seconds in 1920x1080 took 95 seconds. Results stay in a cache, so the next builds are fast. [Keep this cache on your build server](docs/how-it-works.md#keep-the-cache).
+
+## What it does
+
+- **AV1 and H.264.** `<video src="intro.mp4">` gets AV1, and H.264 for devices that cannot play it. This works in HTML, React, Vue and Svelte.
+- **Looks first.** The plugin tries several qualities, measures the difference with VMAF, and takes the smallest file that looks like the original.
+- **Small screens.** Phones get a version with fewer pixels.
+- **Posters.** Videos show their first picture while they load. Missing `width` and `height` are added, so the page does not move.
+- **No sound that nobody hears.** Videos in the background of a page lose their sound track.
+- **Starts fast.** MP4 files get their index at the front, so browsers can play them while they load.
+- **Loses nothing twice.** An MP4 file is only replaced when the new one is much smaller.
+
+`vite dev` uses the original files.
+
+## Results
+
+Four videos of 2 to 4 seconds, with the default options:
+
+| Video                     | Original | AV1      | H.264   |
+| ------------------------- | -------- | -------- | ------- |
+| Nature, 1920x1080         | 16.75 MB | 2.83 MB  | 4.09 MB |
+| The same, 1280x720        |          | 1.32 MB  | 2.13 MB |
+| Person outside, 1600x2160 | 8.87 MB  | 411 kB   | 1.07 MB |
+| Musician, 1280x360        | 1.22 MB  | 167 kB   | 265 kB  |
+| Test picture, 640x360     | 231 kB   | not used | 186 kB  |
+
+The first build took 49 seconds on a computer with 10 processor cores, and the second one 0.1 seconds.
+
+To see the difference, run `node playground/compare.mjs your-video.mp4` in this repository. It writes a page with the original on one side and the new video on the other.
+
+## Settings for some videos
+
+```ts
+import squeezeVideo from '@squeezekit/vite-plugin-squeeze-video'
+
+squeezeVideo({
+  maxSize: 1920,
+  videos: {
+    '**/background/*': { quality: 88, sound: false },
+    '**/product.mov': { quality: 97 },
+  },
+})
+```
+
+## Documentation
+
+- [All options](docs/options.md)
+- [How it works, and its limits](docs/how-it-works.md)
+- [Changelog](CHANGELOG.md)
+
+### For AI assistants
+
+The package contains a skill that teaches your coding assistant to set up and configure the plugin. Run this once after you install the package:
+
+```bash
+npx skills sync --include @squeezekit/vite-plugin-squeeze-video
+```
+
+There is also an [llms.txt](llms.txt) with a short summary and links to all documentation.
+
+## Contributing
+
+Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+The source code is public under the [Business Source License 1.1](LICENSE):
+
+- **Free** for you and for companies with up to US $500,000 a year and up to 50 people.
+- **Larger companies** need a [license](https://github.com/squeezekit/vite-plugin-squeeze-images/blob/main/docs/license.md#prices), from US $49 a month. The [bundle](https://github.com/squeezekit/vite-plugin-squeeze-images/blob/main/docs/license.md#prices) with all SqueezeKit packages costs as much as two of them.
+- You cannot offer the plugin, or a copy of it, as a competing product.
+- Each version changes to the MIT license four years after its release.
+
+[The license in simple words](https://github.com/squeezekit/vite-plugin-squeeze-images/blob/main/docs/license.md).

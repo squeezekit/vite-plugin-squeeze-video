@@ -1,0 +1,169 @@
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { svelte } from '@sveltejs/vite-plugin-svelte'
+import react from '@vitejs/plugin-react'
+import vue from '@vitejs/plugin-vue'
+import type { InlineConfig, PluginOption } from 'vite'
+import { beforeAll, describe, expect, it } from 'vite-plus/test'
+import type { VideoOptions } from '../src/index.ts'
+import { fixture, page, type Files, type Fixture } from './helpers.ts'
+import { TONE, video } from './videos.ts'
+
+const MODERN: InlineConfig = { build: { target: ['chrome125', 'firefox125', 'edge125'] } }
+
+let clip: Buffer
+beforeAll(async () => {
+  clip = await video({ picture: 'gradients=speed=0.05:seed=3:n=6:type=spiral', sound: TONE, seconds: 0.5 })
+})
+
+interface Framework {
+  plugin: () => PluginOption
+  /** The component file, and a script that turns it into HTML. */
+  files: (body: string, script?: string) => Files
+}
+
+const frameworks: Record<'react' | 'vue' | 'svelte', Framework> = {
+  react: {
+    plugin: () => react(),
+    files: (body, script = '') => ({
+      'App.jsx': `${script}\nexport default function App({ url = 'x.mp4', list = [] }) { return <main>${body}</main> }`,
+      'server.js': `import { createElement } from 'react'\nimport { renderToStaticMarkup } from 'react-dom/server'\nimport App from './App.jsx'\nexport default () => renderToStaticMarkup(createElement(App))`,
+      'main.js': `import App from './App.jsx'\nconsole.log(App)`,
+    }),
+  },
+  vue: {
+    plugin: () => vue(),
+    files: (body, script = '') => ({
+      'App.vue': `<script setup>\n${script}\nconst url = 'x.mp4'\n</script>\n<template><main>${body}</main></template>\n<style scoped>main { color: red }</style>`,
+      'server.js': `import { createSSRApp } from 'vue'\nimport { renderToString } from 'vue/server-renderer'\nimport App from './App.vue'\nexport default () => renderToString(createSSRApp(App))`,
+      'main.js': `import App from './App.vue'\nconsole.log(App)`,
+    }),
+  },
+  svelte: {
+    plugin: () => svelte({ configFile: false }),
+    files: (body, script = '') => ({
+      'App.svelte': `<script>\n${script}\nlet url = 'x.mp4'\n</script>\n<main>${body}</main>`,
+      'server.js': `import { render } from 'svelte/server'\nimport App from './App.svelte'\nexport default () => render(App).body`,
+      'main.js': `import App from './App.svelte'\nconsole.log(App)`,
+    }),
+  },
+}
+
+interface Rendered extends Fixture {
+  /** What the server sends, without hashes and comments. */
+  html: string
+}
+
+/** Builds for the browser and for the server, checks that both use the same files, and renders. */
+async function render(
+  name: keyof typeof frameworks,
+  body: string,
+  { script, config, options }: { script?: string; config?: InlineConfig; options?: VideoOptions } = {},
+): Promise<Rendered> {
+  const { plugin, files } = frameworks[name]
+  const result = await fixture(
+    { 'index.html': page(), 'package.json': '{"type":"module"}', 'a.mp4': clip, ...files(body, script) },
+    { report: 'verbose', effort: 'fast', ...options },
+    [plugin()],
+  )
+  const client = await result.build(config)
+  const server = await result.build({
+    ...config,
+    build: { ...config?.build, ssr: 'server.js', outDir: 'server' },
+  })
+  const { default: run } = (await import(pathToFileURL(path.join(server.dir, 'server.js')).href)) as {
+    default: () => string | Promise<string>
+  }
+  const html = await run()
+  for (const [, file] of html.matchAll(/"\/(assets\/[^"]+)"/g)) expect(client.files).toContain(file)
+  return {
+    ...result,
+    html: html
+      .replace(/<!--.*?-->/g, '')
+      .replace(/ data-v-\w+(?:="")?/g, '')
+      .replace(/-[\w-]{8}(?=\.\w+")/g, '-HASH')
+      .replaceAll('/>', '>')
+      .replaceAll('=""', '')
+      .replace(/&quot;/g, "'")
+      .replace(/av01[\w.]+/g, 'av01')
+      .replace(/avc1[\w.]+/g, 'avc1'),
+  }
+}
+
+const sources = (sound = ', mp4a.40.2'): string =>
+  ['av01', 'avc1']
+    .map((codec) => `<source src="/assets/a-HASH.mp4" type="video/mp4; codecs='${codec}${sound}'">`)
+    .join('')
+const extras = (poster = 'webp'): string => `poster="/assets/a-HASH.${poster}" width="320" height="180"`
+
+describe.each(['react', 'vue', 'svelte'] as const)('%s', (name) => {
+  const script = name === 'vue' ? '' : `import a from './a.mp4'`
+  const src = name === 'vue' ? 'src="./a.mp4"' : 'src={a}'
+
+  it('gets sources, a poster and the size', async () => {
+    const { html } = await render(name, `<video controls ${src}></video>`, { script })
+    expect(html).toBe(`<main><video ${extras()} controls>${sources()}</video></main>`)
+    const short = await render(name, `<video controls ${src} />`, { script })
+    expect(short.html).toBe(html)
+  })
+
+  it('gets one file when all browsers play it', async () => {
+    const { html } = await render(name, `<video ${src}></video>`, { script, config: MODERN })
+    expect(html).toBe(`<main><video ${extras('avif')} src="/assets/a-HASH.mp4"></video></main>`)
+  })
+
+  it('works with sources', async () => {
+    const body = `<video controls><source ${src} type="video/mp4" /></video>`
+    const { html } = await render(name, body, { script })
+    expect(html).toBe(`<main><video ${extras()} controls>${sources()}</video></main>`)
+  })
+
+  it('removes the sound of videos in the background, unless a script can reach them', async () => {
+    const options = { poster: false, dimensions: false }
+    const flags = {
+      react: ['autoPlay muted loop', 'autoPlay={true} muted={true}', 'autoPlay muted={off}'],
+      vue: ['autoplay muted loop', ':autoplay="true" :muted="true"', 'autoplay :muted="off"'],
+      svelte: ['autoplay muted loop', 'autoplay={true} muted={true}', 'autoplay bind:muted={off}'],
+    }[name]
+    const reach = { react: 'ref={null}', vue: 'ref="v"', svelte: 'onclick={() => (off = true)}' }[name]
+    const body = [...flags, `${flags[0]} ${reach}`].map((text) => `<video ${text} ${src}></video>`)
+    const off = name === 'svelte' ? 'let off = $state(false)' : 'const off = false'
+    const { html } = await render(name, body.join(''), { script: `${script}\n${off}`, options })
+    expect(html.split('</video>').map((part) => part.includes('mp4a'))).toEqual([
+      false,
+      false,
+      true,
+      true,
+      false,
+    ])
+  })
+
+  it('keeps a poster, and leaves URLs alone that are only known at runtime', async () => {
+    const poster = name === 'vue' ? ':poster="url"' : 'poster={url}'
+    const dynamic = name === 'vue' ? ':src="url"' : 'src={url}'
+    const body = `<video ${poster} ${src}></video><video ${dynamic}></video>`
+    const { html, messages } = await render(name, body, { script })
+    expect(html).toBe(
+      `<main><video width="320" height="180" poster="x.mp4">${sources()}</video><video src="x.mp4"></video></main>`,
+    )
+    expect(messages.join('\n')).toContain('its URL is only known at runtime')
+  })
+})
+
+it('does not lose the attributes of a spread in React', async () => {
+  const script = `import a from './a.mp4'\nconst props = { src: 'y.mp4', loop: true }`
+  const after = await render('react', '<video src={a} {...props} />', { script })
+  expect(after.html).toBe('<main><video src="y.mp4" loop></video></main>')
+  expect(after.messages.join('\n')).toContain('other attributes can replace its URL')
+  const before = await render('react', '<video {...props} src={a} />', { script })
+  // The spread can have a poster and a size, and it has a `src`, so the element keeps its own.
+  expect(before.html).toBe('<main><video src="/assets/a-HASH.mp4" loop></video></main>')
+})
+
+it('does nothing when code decides about the sources', async () => {
+  const body = '<video>{[a].map((src) => <source key={src} src={src} />)}</video>'
+  const { html, messages } = await render('react', body, { script: `import a from './a.mp4'` })
+  // The import itself still gets a file that all browsers play.
+  expect(html).toBe('<main><video><source src="/assets/a-HASH.mp4"></video></main>')
+  expect(messages.join('\n')).not.toContain('Cannot')
+})

@@ -1,0 +1,88 @@
+{
+  "name": "@squeezekit/vite-plugin-squeeze-video",
+  "version": "0.3.0",
+  "description": "Vite plugin that makes videos smaller at build time, with AV1, H.264, posters and a version for small screens.",
+  "keywords": [
+    "av1",
+    "compression",
+    "ffmpeg",
+    "h264",
+    "mp4",
+    "poster",
+    "squeezekit",
+    "video",
+    "vite",
+    "vite-plugin",
+    "vmaf"
+  ],
+  "homepage": "https://github.com/squeezekit/vite-plugin-squeeze-video#readme",
+  "bugs": "https://github.com/squeezekit/vite-plugin-squeeze-video/issues",
+  "license": "BUSL-1.1",
+  "author": "Enes Çağlar",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/squeezekit/vite-plugin-squeeze-video.git"
+  },
+  "funding": "https://github.com/squeezekit/vite-plugin-squeeze-images/blob/main/docs/license.md",
+  "files": [
+    "dist",
+    "docs",
+    "skills",
+    "llms.txt",
+    "CHANGELOG.md"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./tools": {
+      "types": "./dist/tools.d.ts",
+      "default": "./dist/tools.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "dev": "tsdown --watch",
+    "test": "vp test run",
+    "check": "vp fmt --check && vp lint && tsc -p .",
+    "fix": "vp fmt && vp lint --fix",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@squeezekit/core": "^0.3.0",
+    "magic-string": "^1.5.3",
+    "sharp": "^0.35.6"
+  },
+  "devDependencies": {
+    "@squeezekit/vite-plugin-squeeze-3d": "^0.3.0",
+    "@squeezekit/vite-plugin-squeeze-audio": "^0.3.0",
+    "@squeezekit/vite-plugin-squeeze-fonts": "^0.3.0",
+    "@squeezekit/vite-plugin-squeeze-images": "^0.3.0",
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
+    "@types/node": "^26.6.12",
+    "@vitejs/plugin-react": "^6.4.0",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "svelte": "^5.63.0",
+    "tsdown": "^0.23.12",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vite-plus": "^1.12.0",
+    "vue": "^3.5.48"
+  },
+  "peerDependencies": {
+    "vite": "^8.0.0"
+  },
+  "engines": {
+    "node": ">=26.0.0"
+  }
+}
