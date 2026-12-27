@@ -1,12 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
   <title>SqueezeKit Video</title>
-  <clipPath id="body">
-    <path d="M30 8H98C112 8 121 18 118 31C115 42 109 48 109 58C109 72 116 83 119 96C122 109 112 120 98 120H30C16 120 6 109 9 96C12 83 19 72 19 58C19 48 13 42 10 31C7 18 16 8 30 8Z"/>
-  </clipPath>
-  <g clip-path="url(#body)">
-    <path fill="#FF9A76" d="M0 0H128V128H0Z"/>
-    <path fill="#C4320A" d="M0 64H128V128H0Z"/>
-  </g>
-  <path fill="#FFF" stroke="#FFF" stroke-width="8" stroke-linejoin="round" d="M52 76V112L84 94Z"/>
-  <path fill="none" stroke="#241A12" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" d="M36 24L50 35L36 46M92 24L78 35L92 46"/>
+  <path fill="#FF9A76" d="M30 8H98C112 8 121 18 118 31C115 42 109 48 109 58C109 72 116 83 119 96C122 109 112 120 98 120H30C16 120 6 109 9 96C12 83 19 72 19 58C19 48 13 42 10 31C7 18 16 8 30 8Z"/>
+  <rect fill="#C4320A" x="23" y="78" width="82" height="32" rx="16"/><path fill="#FF9A76" stroke="#FF9A76" stroke-width="4" stroke-linejoin="round" d="M38 87.5V100.5L48.5 94Z"/><path fill="none" stroke="#FF9A76" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" d="M59 94H91"/><circle cx="71" cy="94" r="6.5" fill="#FF9A76"/>
+  <path fill="none" stroke="#241A12" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M34 38L50 50L34 62M94 38L78 50L94 62"/>
 </svg>
