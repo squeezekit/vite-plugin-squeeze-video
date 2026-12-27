@@ -97,6 +97,15 @@ npx skills sync --include @squeezekit/vite-plugin-squeeze-video
 
 There is also an [llms.txt](llms.txt) with a short summary and links to all documentation.
 
+## Roadmap
+
+Ideas for the next versions. They have no dates yet, and the order can change. If you need one of them, or something else, please [open an issue](https://github.com/squeezekit/vite-plugin-squeeze-video/issues).
+
+- **Long videos.** Create several qualities with HLS, so that a browser can change between them while it plays.
+- **GIF files as videos.** Today, [`squeezeImages()`](https://github.com/squeezekit/vite-plugin-squeeze-images) turns animated GIFs into animated WebP files.
+- **Transparent videos.** Create one file for Safari and one for other browsers.
+- **HDR videos**, such as those from iPhones. Turn them into videos with normal colors.
+
 ## Contributing
 
 Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
