@@ -14,7 +14,7 @@ import type { VideoFormat } from '../src/options.ts'
 import { lookOf, planJob, reasonToKeep } from '../src/plan.ts'
 import { samples } from '../src/search.ts'
 import { tryVideo } from '../src/tools.ts'
-import { BLACK, BLUE, GREEN, NOTHING, RED, WHITE, gif, moving, type GifPicture } from './gifs.ts'
+import { BLACK, BLUE, GREEN, NOTHING, RED, WHITE, gif, moving, painted, type GifPicture } from './gifs.ts'
 import { TMP, ffmpeg as run, fixture, page, project, type Output } from './helpers.ts'
 import { about, saved, video } from './videos.ts'
 
@@ -54,7 +54,13 @@ async function colorAt(content: Uint8Array, at: number, x: number, y: number): P
 describe('readGif', () => {
   it('uses the times of browsers', () => {
     const file = moving([0, 1, 2, 3, 7, 200])
-    expect(readGif(file)).toEqual({ width: 96, height: 64, times: [10, 10, 2, 3, 7, 200], open: false })
+    expect(readGif(file)).toEqual({
+      width: 96,
+      height: 64,
+      times: [10, 10, 2, 3, 7, 200],
+      open: false,
+      painted: false,
+    })
     const copy = withBrowserTimes(file)
     expect(copy).toHaveLength(file.length)
     expect(readGif(copy)).toEqual(readGif(file))
@@ -69,7 +75,14 @@ describe('readGif', () => {
   })
 
   /** Edge shows the page through the first ones, and ffmpeg paints a color there. */
-  it.each<[string, boolean, GifPicture[]]>([
+  it.each<[string, boolean, GifPicture[], boolean?]>([
+    // The last value says whether ffmpeg paints a color there. It only stands where it does not.
+    [
+      'a first picture with holes that leaves space',
+      true,
+      [{ ...PART, pixel: (x) => (x > 9 ? BLUE : NOTHING), transparent: NOTHING }, { pixel: GREEN }],
+      false,
+    ],
     ['a first picture that leaves space', true, [{ ...PART, pixel: RED }, { pixel: GREEN }]],
     ['a first picture at another place', true, [{ left: 10, pixel: RED }, { pixel: GREEN }]],
     [
@@ -114,8 +127,8 @@ describe('readGif', () => {
       false,
       [{ pixel: RED }, { pixel: (x) => (x > 9 ? BLUE : NOTHING), transparent: NOTHING }],
     ],
-  ])('finds out whether the page is visible: %s', (_, open, pictures) => {
-    expect(readGif(gif({ pictures })).open).toBe(open)
+  ])('finds out whether the page is visible: %s', (_, open, pictures, painted = open) => {
+    expect(readGif(gif({ pictures }))).toMatchObject({ open, painted })
   })
 
   it('refuses files that browsers and ffmpeg show in another way', () => {
@@ -215,9 +228,10 @@ describe.each(['av1', 'h264'] as const)('a GIF in %s', (format: VideoFormat) => 
 
 it('can be tried without a build', async () => {
   const file = await saved(moving(Array.from({ length: 120 }, () => 5)), 'gif')
-  const { bytes, seconds, reason } = await tryVideo(ffmpeg, file, true)
+  const { bytes, seconds, format, reason } = await tryVideo(ffmpeg, file, true)
   expect(reason).toBeUndefined()
   expect(seconds).toBe(6)
+  expect(format).toBe('AV1')
   // Only the measured parts are encoded, so this is about right.
   const analysis = await analyze(ffmpeg, file)
   const job = planJob(analysis, lookOf(analysis, false), 'av1', { effort: 'fast', sound: 'auto' }, true)
@@ -227,8 +241,8 @@ it('can be tried without a build', async () => {
   // A video of a tiny GIF can be larger, and it is still what the plugin creates.
   const tiny = gif({ width: 2, height: 2, pictures: [{ pixel: RED }, { pixel: GREEN }] })
   expect((await tryVideo(ffmpeg, await saved(tiny, 'gif'), true)).bytes).not.toBe(tiny.length)
-  expect(await tryVideo(ffmpeg, await saved(glass, 'gif'), true)).toMatchObject({
-    bytes: glass.length,
+  expect(await tryVideo(ffmpeg, await saved(painted, 'gif'), true)).toMatchObject({
+    bytes: painted.length,
     reason: expect.stringContaining('it is transparent'),
   })
 })
@@ -319,31 +333,31 @@ describe('HTML', () => {
 
   it('shows a GIF as the poster when it cannot become a video, and says why', async () => {
     const more = {
-      'glass.gif': glass,
-      'public/glass.gif': glass,
+      'painted.gif': painted,
+      'public/painted.gif': painted,
       'still.gif': gif({ pictures: [{ pixel: RED }] }),
     }
     const { text, messages, output } = await body(
       [
-        '<video src="./glass.gif" loop></video>',
+        '<video src="./painted.gif" loop></video>',
         '<video loop><source src="./still.gif"></video>',
-        '<video src="/glass.gif"></video>',
-        '<video poster="./demo.gif" src="./glass.gif"></video>',
+        '<video src="/painted.gif"></video>',
+        '<video poster="./demo.gif" src="./painted.gif"></video>',
       ].join('\n'),
       { more, options: { poster: false }, config: { build: { assetsInlineLimit: 0 } } },
     )
     expect(text.split('\n')).toEqual([
-      '<video poster="glass.gif" src="glass.gif" loop></video>',
+      '<video poster="painted.gif" src="painted.gif" loop></video>',
       '<video poster="still.gif" loop><source src="still.gif"></video>',
-      '<video poster="/glass.gif" src="/glass.gif"></video>',
-      '<video poster="demo.gif" src="glass.gif"></video>',
+      '<video poster="/painted.gif" src="/painted.gif"></video>',
+      '<video poster="demo.gif" src="painted.gif"></video>',
     ])
-    expect(media(output)).toEqual(['demo.gif', 'glass.gif', 'glass.gif', 'still.gif'])
+    expect(media(output)).toEqual(['demo.gif', 'painted.gif', 'painted.gif', 'still.gif'])
     expect(messages).toContain(
-      'index.html:1 glass.gif cannot become a video: it is transparent, and MP4 files for all browsers are not. No browser plays a GIF in <video>, so the element shows it as its poster. Use <img> for it.',
+      'index.html:1 painted.gif cannot become a video: it is transparent in a way that ffmpeg does not see. No browser plays a GIF in <video>, so the element shows it as its poster. Use <img> for it.',
     )
     expect(messages).toContain('index.html:2 still.gif cannot become a video: it has only one picture.')
-    expect(messages).toContain('index.html:3 public/glass.gif cannot become a video: it is transparent')
+    expect(messages).toContain('index.html:3 public/painted.gif cannot become a video: it is transparent')
   })
 
   it('leaves everything else alone', async () => {
@@ -474,7 +488,7 @@ describe('vite dev', () => {
       'index.html': html(body),
       'main.js': '',
       'demo.gif': demo,
-      'glass.gif': glass,
+      'painted.gif': painted,
       ...more,
     })
     const messages: string[] = []
@@ -498,7 +512,7 @@ describe('vite dev', () => {
   it('makes one quick video for elements with a GIF', async () => {
     const clip = '<video src="./clip.mp4"></video>'
     const { server, url, text, root, messages } = await serve(
-      `<video id="a" src="./demo.gif" loop></video><video src="./glass.gif"></video><video id="b" src="./demo.gif"><source src="./clip.mp4"></video>${clip}`,
+      `<video id="a" src="./demo.gif" loop></video><video src="./painted.gif"></video><video id="b" src="./demo.gif"><source src="./clip.mp4"></video>${clip}`,
       { 'clip.mp4': await video() },
     )
     try {
@@ -506,8 +520,8 @@ describe('vite dev', () => {
       const [, src] = /<video id="a" src="(\/@fs\/[^"]+\.mp4)" loop><\/video>/.exec(content)!
       const file = Buffer.from(await (await fetch(new URL(src!, url))).arrayBuffer())
       expect(await about(file)).toMatchObject({ codec: 'h264', width: 96, frames: 6 })
-      expect(content).toMatch(/<video poster="[^"]*\/glass\.gif" src="\.\/glass\.gif">/)
-      expect(messages.join('\n')).toContain('glass.gif cannot become a video: it is transparent')
+      expect(content).toMatch(/<video poster="[^"]*\/painted\.gif" src="\.\/painted\.gif">/)
+      expect(messages.join('\n')).toContain('painted.gif cannot become a video: it is transparent')
       // The same file, although this element cannot get sources.
       expect(content).toContain(`<video id="b" src="${src}">`)
       // Other videos do not change in dev.

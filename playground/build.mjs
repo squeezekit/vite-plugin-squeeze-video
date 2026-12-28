@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import path from 'node:path'
 import { build } from 'vite'
 import squeezeVideo from '../dist/index.js'
-import { TONE, video } from '../test/videos.ts'
+import { TONE, clearVideo, video } from '../test/videos.ts'
 
 const PORT = 4809
 const root = import.meta.dirname
@@ -22,6 +22,8 @@ for (const [i, name] of ['hero.mp4', 'clip.mp4', 'phone.mov'].entries()) {
   await writeFile(file('videos', name), videos[i])
   await writeFile(file('public/originals', name.replace('.mov', '.mp4')), videos[i])
 }
+// An orange circle that moves to the right.
+await writeFile(file('videos', 'glass.mov'), await clearVideo({ seconds: 3, sound: TONE }))
 
 await build({
   root,
@@ -32,7 +34,13 @@ await build({
   plugins: [squeezeVideo({ cacheDir: 'dist/cache', report: 'verbose', public: false })],
 })
 
-const TYPES = { html: 'text/html', js: 'text/javascript', mp4: 'video/mp4', webp: 'image/webp' }
+const TYPES = {
+  html: 'text/html',
+  js: 'text/javascript',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  webp: 'image/webp',
+}
 const MODES = {
   normal: 'as it is',
   'no-av1': 'a device that cannot play AV1',

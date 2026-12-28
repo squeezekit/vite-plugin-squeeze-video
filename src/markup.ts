@@ -73,7 +73,7 @@ function dimensions(
 
 /** Finds the file of an element and makes it smaller. `watch` hears about each file that is used. */
 export function videoChanger(
-  { config, options, report, versions, squeeze, details, inlines, whyGif }: Context,
+  { config, options, report, versions, squeeze, details, inlines, whyGif, isTransparent }: Context,
   id: string,
   code: string,
   watch: (file: string) => void,
@@ -109,8 +109,9 @@ export function videoChanger(
     }
     const textOf = ({ start, end }: Attribute): string => code.slice(start, end)
     /** Adds a poster and the size. Other attributes can contain them already. */
-    const complete = async (file: string): Promise<void> => {
-      const { poster: wantsPoster, dimensions: wantsSize } = options
+    const complete = async (file: string, canHavePoster = true): Promise<void> => {
+      const { dimensions: wantsSize } = options
+      const wantsPoster = options.poster && canHavePoster
       if (tag.spread !== undefined || !(wantsPoster || wantsSize)) return
       const needsPoster = wantsPoster && !find(tag, 'poster') && dialect.accepts(tag.name, 'poster')
       const found = await details(file, needsPoster)
@@ -217,6 +218,12 @@ export function videoChanger(
       const file = await fileOf(best)
       if (!file || (await stays(file))) continue
       const isGif = GIF_FILE.test(file)
+      if (group.length > 1 && !(await isTransparent(file)) && (await hasTransparent(group, best))) {
+        // A new file would come first, and browsers would show it instead of the transparent one.
+        skip('', 'only some of its sources are transparent')
+        if (groups.size === 1) await complete(file, false)
+        continue
+      }
       if (groups.size === 1 && !isGif) await complete(file)
       if (IS_AV1.test(find(group[0]!, 'type')?.value ?? '')) {
         skip('', 'its first source is AV1 already')
@@ -239,6 +246,16 @@ export function videoChanger(
       if (!keeps) output.remove(best.start, best.end)
     }
 
+    /** Whether one of the other sources is transparent. */
+    async function hasTransparent(group: Tag[], best: Tag): Promise<boolean> {
+      for (const source of group) {
+        const own = source === best ? undefined : find(source, 'src')
+        const found = own?.value === undefined ? undefined : await dialect.resolve(own.value)
+        const file = own?.file ?? (found && 'file' in found ? found.file : undefined)
+        if (file && !GIF_FILE.test(file) && (await isTransparent(file))) return true
+      }
+      return false
+    }
     function urlOf(source: Tag): string {
       const own = find(source, 'src')
       return own?.file ?? own?.value ?? ''

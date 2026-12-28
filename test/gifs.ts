@@ -89,3 +89,8 @@ export const moving = (delays: number[], size: { width?: number; height?: number
       pixel: (x) => (x >= i * 8 && x < i * 8 + 8 ? BLUE : WHITE),
     })),
   })
+
+/** ffmpeg fills the space around these pictures with yellow, and browsers show the page there. */
+export const painted: Buffer = gif({
+  pictures: [RED, GREEN].map((pixel) => ({ pixel, disposal: 2, left: 8, top: 8, width: 40, height: 40 })),
+})

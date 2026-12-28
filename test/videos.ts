@@ -33,6 +33,48 @@ export async function video(request: VideoRequest = {}): Promise<Buffer> {
   return readFile(file)
 }
 
+/** Orange, in a circle that moves to the right. All around it is blue, which nobody should ever see. */
+const CIRCLE = 'hypot(X-50-N,Y-45)'
+export const ORANGE: Color = [255, 140, 20]
+
+export interface ClearRequest {
+  /** How ffmpeg writes it. The usual one is QuickTime Animation. */
+  extra?: string[]
+  extension?: string
+  sound?: string
+  width?: number
+  height?: number
+  seconds?: number
+  /** How opaque the outside of the circle is, from 0 to 255. */
+  outside?: number
+}
+
+/** A transparent video. */
+export async function clearVideo(request: ClearRequest = {}): Promise<Buffer> {
+  const { width = 160, height = 90, seconds = 1, extension = 'mov', outside = 0, sound } = request
+  const { extra = ['-c:v', 'qtrle', '-pix_fmt', 'argb'] } = request
+  const inside = `lt(${CIRCLE},36)`
+  const [r, g, b] = [`255*${inside}`, `140*${inside}`, `if(${inside},20,255)`]
+  // The edge is four pixels wide.
+  const a = `max(${outside},clip((34-${CIRCLE})*64,0,255))`
+  const paint = `format=rgba,geq=r='${r}':g='${g}':b='${b}':a='${a}'`
+  await mkdir(TMP, { recursive: true })
+  const file = path.join(TMP, `${randomUUID()}.${extension}`)
+  const picture = ['-f', 'lavfi', '-i', `color=black:size=${width}x${height}:rate=30,${paint}`]
+  const heard = sound ? ['-f', 'lavfi', '-i', sound] : []
+  ffmpeg([...picture, ...heard, '-t', String(seconds), ...extra, file])
+  return readFile(file)
+}
+
+export const GLASS_VP9 = ['-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-crf', '10', '-b:v', '0']
+
+/** The first picture with red, green, blue and opacity. ffmpeg before 7.1 cannot do this for HEVC. */
+export async function clearPicture(content: Uint8Array, extension: 'mp4' | 'webm'): Promise<Uint8Array> {
+  const decoder = extension === 'webm' ? ['-c:v', 'libvpx-vp9'] : []
+  const one = [...decoder, '-i', await saved(content, extension), '-frames:v', '1']
+  return new Uint8Array(ffmpeg([...one, '-vf', 'format=rgba', '-f', 'rawvideo', 'pipe:1']))
+}
+
 /** Writes a file for ffmpeg. */
 export async function saved(content: Uint8Array, extension = 'mp4'): Promise<string> {
   await mkdir(TMP, { recursive: true })

@@ -6,7 +6,7 @@ import vue from '@vitejs/plugin-vue'
 import type { InlineConfig, PluginOption } from 'vite'
 import { beforeAll, describe, expect, it } from 'vite-plus/test'
 import type { VideoOptions } from '../src/index.ts'
-import { NOTHING, RED, gif, moving } from './gifs.ts'
+import { NOTHING, RED, gif, moving, painted } from './gifs.ts'
 import { fixture, page, type Files, type Fixture } from './helpers.ts'
 import { TONE, video } from './videos.ts'
 
@@ -74,6 +74,7 @@ async function render(
       'a.mp4': clip,
       'a.gif': GIF,
       'glass.gif': GLASS,
+      'painted.gif': painted,
       ...files(body, script),
     },
     { report: 'verbose', effort: 'fast', ...options },
@@ -139,17 +140,31 @@ describe.each(['react', 'vue', 'svelte'] as const)('%s', (name) => {
     expect(messages.join('\n')).not.toContain('cannot become a video')
   })
 
-  it('shows a transparent GIF as the poster', async () => {
+  it('gets two videos for a transparent GIF', async () => {
     const [load, url] =
       name === 'vue' ? ['', 'src="./glass.gif"'] : [`import gif from './glass.gif'`, 'src={gif}']
+    const { html } = await render(name, `<video ${url}></video>`, {
+      script: load,
+      config: { build: { assetsInlineLimit: 0 } },
+    })
+    const safari = `<source src="/assets/glass-HASH.mp4" type="video/quicktime; codecs='hvc1'">`
+    const others = `<source src="/assets/glass-HASH.webm" type="video/webm; codecs='vp9'">`
+    expect(html).toBe(
+      `<main><video poster="/assets/glass-HASH.webp" width="96" height="64">${safari}${others}</video></main>`,
+    )
+  })
+
+  it('shows a GIF that cannot become a video as the poster', async () => {
+    const [load, url] =
+      name === 'vue' ? ['', 'src="./painted.gif"'] : [`import gif from './painted.gif'`, 'src={gif}']
     const { html, messages } = await render(name, `<video ${url}></video>`, {
       script: load,
       config: { build: { assetsInlineLimit: 0 } },
     })
     expect(html).toBe(
-      '<main><video poster="/assets/glass-HASH.gif" src="/assets/glass-HASH.gif"></video></main>',
+      '<main><video poster="/assets/painted-HASH.gif" src="/assets/painted-HASH.gif"></video></main>',
     )
-    expect(messages.join('\n')).toMatch(/App\.\w+:\d+ glass\.gif cannot become a video: it is transparent/)
+    expect(messages.join('\n')).toMatch(/App\.\w+:\d+ painted\.gif cannot become a video: it is transparent/)
   })
 
   it('warns when code decides which GIF is shown', async () => {

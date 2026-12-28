@@ -6,7 +6,7 @@
 
 ```bash
 npm install
-npm test                                     # all tests, which need ffmpeg with libsvtav1, libx264 and libvmaf
+npm test                                     # all tests, which need ffmpeg with libsvtav1, libx264, libx265, libvpx and libvmaf
 npx vp test run test/encode.test.ts          # one file
 npm run check                                # formatting, lint and types
 npm run fix                                  # fix formatting and lint
@@ -15,7 +15,7 @@ node playground/build.mjs                    # a page as five kinds of browsers 
 node playground/compare.mjs video.mp4        # a page to see the difference
 ```
 
-Run `npm run check` and `npm test` before you say that something is done. After changes to encoders or markup, also open all pages of the playground in Chrome and in Safari. `window.report` has the numbers: `pictures` have to be much smaller than `other`, or a jump leads to the wrong picture.
+Run `npm run check` and `npm test` before you say that something is done. After changes to encoders or markup, also open all pages of the playground in Chrome and in Safari. `window.report` has the numbers: `pictures` have to be much smaller than `other`, or a jump leads to the wrong picture. In `glass`, the first pixel of each pair has to be `0, 0, 0, 0`, and the second one orange. Otherwise a transparent video got a background.
 
 ## Code
 
@@ -29,6 +29,8 @@ Run `npm run check` and `npm test` before you say that something is done. After 
 | `src/plan.ts`    | Decides on the size, the sound and the whole pictures of a new file            |
 | `src/hdr.ts`     | Creates the table that turns HDR colors into normal ones                       |
 | `src/gif.ts`     | Reads the times of a GIF, and whether the page is visible through it           |
+| `src/alpha.ts`   | Finds out whether a video is transparent, and gives hidden parts a color       |
+| `src/hevc.ts`    | Joins the colors and the transparency to one HEVC video for Safari             |
 | `src/search.ts`  | Finds the strongest compression that looks like the original                   |
 | `src/encode.ts`  | The settings of ffmpeg                                                         |
 | `src/mp4.ts`     | Moves the index of MP4 files, removes notes, repairs AV1, and reads the codec  |
@@ -70,7 +72,19 @@ Run `npm run check` and `npm test` before you say that something is done. After 
 - No filter for the dots of a GIF. We tried `nlmeans`, `bilateral` and others. With the same distance to the original recording, the files were not smaller, and soft patterns such as those of hills were gone.
 - Videos of GIFs say that their colors are sRGB and not BT.709. Safari shows gray too light otherwise.
 - Raise `GIF_VERSION` when a GIF gives another file, and not `VERSION`.
-- VMAF crashes when a side has 16 pixels or less, so `chooseQuality` does not measure such videos.
+- VMAF 3.2.1 crashes when a side has 16 pixels or less, and sometimes at 18. At 32x32, the score of the same two files changes by 5 and more from run to run. So `chooseQuality` only measures from 34 pixels on.
+- VMAF 3.2.1 also gives slightly other scores each time when the width is 8 more than a multiple of 16, such as 40, 72 or 360. The difference is up to 0.3 below 128 pixels, about 0.01 at 360x640, and gone from 600 pixels on.
+- Safari plays VP9 with alpha, but with a background. Chrome plays HEVC with alpha, and only shows it without a background on a Mac. So the HEVC file comes first with a type that only Safari takes: `video/quicktime; codecs="hvc1"`. Chrome refuses QuickTime, and Firefox refuses `hvc1` without its details. `CLEAR_TYPES` in `src/context.ts` has these types. Test each change with `<source>` elements in all browsers, and not only with `canPlayType`.
+- A transparent video gets all files or none. With only one of them, some browsers show a background.
+- `libx265` of most builds of ffmpeg cannot write transparency, although `ffmpeg -h encoder=libx265` lists `yuva420p`. `hevc_videotoolbox` can, but only on a Mac. So `src/hevc.ts` joins two normal videos. It throws when an encoder does something that it does not know.
+- The two videos for HEVC need the same kind of picture at each moment. x265 changes the order of B-frames when a scene changes, also with `scenecut=0:b-adapt=0`. So `bframes=0` is right, although logos get 12% larger.
+- The usual decoders of ffmpeg leave out the transparency of VP9 and VP8. `Alpha.decoder` has the right one, and `decoderOf` has to come before every `-i`.
+- ffmpeg says `yuv420p` for HEVC with alpha until it decodes a picture. `alphaLayer` in `src/alpha.ts` reads the settings of the file instead, also for old results in the cache.
+- HEVC files can say that their colors are premultiplied. Safari ignores this, and many of Apple's own files say it and are not. So the plugin ignores it too, and a new file looks like the original in Safari.
+- From ffmpeg 8.1 on, `premultiply` and `unpremultiply` do nothing when ffmpeg thinks that the colors are right already, and with two inputs they do not work. Look at the pixels after each change to these filters.
+- Files have anything under their transparent parts, and encoders spend data on it. `filled` in `src/alpha.ts` puts the colors of the edge there. Black would make edges dark.
+- VMAF knows no transparency. `onBoth` compares the pictures in front of black and in front of white.
+- Raise `ALPHA_VERSION` when a transparent video gives other files, and not `VERSION`.
 - Encoders write down how bright an HDR original is, also when the colors are normal ones. `sidedata=mode=delete` removes this.
 - Old files in the cache know nothing new about a video. `about.json` has the same key as before, so a new field of `Analysis` can be missing.
 - ffmpeg needs a real file for MP4, because it goes back to the start to write the index.

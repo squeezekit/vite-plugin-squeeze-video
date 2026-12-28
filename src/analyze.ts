@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import type { Ffmpeg } from '@squeezekit/core/ffmpeg'
+import { lowestAlpha, type Alpha } from './alpha.ts'
 import { picturesOf, readGif, type Pictures } from './gif.ts'
 import { signalOf } from './hdr.ts'
 
@@ -27,6 +28,10 @@ export interface Analysis {
   colors: string[]
   /** Some pixels can be transparent. */
   transparent: boolean
+  /** How to read the transparency. Only `context.ts` knows this, after a second look. */
+  alpha?: Alpha
+  /** Why a new file cannot keep the transparency. */
+  problem?: string
   interlaced: boolean
   /** Brighter than normal screens can show. */
   hdr: boolean
@@ -87,7 +92,10 @@ export function parseAbout(text: string): Omit<Analysis, 'keyEvery'> | undefined
     pixels,
     colors,
     transparent:
-      /^(?:yuva|gbrap|rgba|bgra|argb|abgr|ya\d|pal8)/.test(pixels) || /alpha_mode\s*: 1/i.test(details),
+      /^(?:yuva|gbrap|rgba|bgra|argb|abgr|ya\d|pal8)/.test(pixels) ||
+      /alpha_mode\s*: 1/i.test(details) ||
+      // For HEVC, this is only known after ffmpeg has decoded a picture.
+      /^ +Stream #0:0.*: Video: \w+, yuva/m.test(output),
     interlaced: /\b(?:top|bottom) (?:first|coded)/.test(extra),
     hdr: signalOf(colors) !== undefined,
     ...(isDolbyOnly(details) && { dolbyOnly: true }),
@@ -120,13 +128,7 @@ async function analyzeGif(ffmpeg: Ffmpeg, file: string): Promise<Analysis> {
   const seconds = times.reduce((sum, time) => sum + time, 0) / 100
   let transparent = open
   if (count > 1 && !open) {
-    let output = ''
-    const lowest = 'alphaextract,signalstats,metadata=mode=print:key=lavfi.signalstats.YMIN:file=-'
-    const args = ['-loglevel', 'error', '-i', `file:${file}`, '-map', '0:V:0', '-vf', lowest]
-    await ffmpeg.run([...args, '-fps_mode', 'passthrough', '-f', 'null', '-'], (chunk) => {
-      output += chunk.toString()
-    })
-    const values = [...output.matchAll(/YMIN=(\d+)/g)].map(([, value]) => Number(value))
+    const values = await lowestAlpha(ffmpeg, file)
     if (values.length !== count) throw new Error(`ffmpeg can only read ${values.length} of ${count} pictures`)
     transparent = values.some((value) => value < 255)
   }

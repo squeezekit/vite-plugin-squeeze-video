@@ -1,17 +1,20 @@
 import type { Ffmpeg } from '@squeezekit/core/ffmpeg'
+import { onBoth } from './alpha.ts'
 import {
   FORMATS,
   NUMBERED,
+  decodeClear,
+  encodeClear,
   paceOf,
   partsOf,
   videoArguments,
   withFilters,
+  withFolder,
   withTemporary,
   type Part,
 } from './encode.ts'
 import type { Pictures } from './gif.ts'
-import type { VideoFormat } from './options.ts'
-import type { EncodeJob } from './plan.ts'
+import type { EncodeJob, FileFormat } from './plan.ts'
 
 /** A quality for the encoder, and how similar the result looks. */
 export interface Choice {
@@ -51,17 +54,20 @@ export function samples(seconds: number, gif?: Pictures): Part[] {
   }))
 }
 
+/** The numbers for `-crf` go up to 63 for these, and only to 51 for the others. */
+const isFine = (format: FileFormat): boolean => format === 'av1' || format === 'vp9'
+
 /** With a lower goal, stronger compression makes sense. With a higher one, less. */
 export function rangeFor({ format }: EncodeJob, goal: number): { best: number; careful: number } {
   const { best, careful } = FORMATS[format].range
-  const steps = (94 - goal) * (format === 'av1' ? 1.5 : 0.8)
+  const steps = (94 - goal) * (isFine(format) ? 1.5 : 0.8)
   const lowest = Math.max(1, Math.round(best + Math.min(0, steps) * 1.5))
-  const highest = format === 'av1' ? 60 : 40
+  const highest = isFine(format) ? 60 : 40
   return { best: lowest, careful: Math.min(highest, Math.max(lowest, Math.round(careful + steps))) }
 }
 
 /** How much the score usually falls with each step. Only the first guess depends on it. */
-const STEP: Record<VideoFormat, number> = { av1: 0.25, h264: 0.6 }
+const STEP: Record<FileFormat, number> = { av1: 0.25, h264: 0.6, hevc: 0.5, vp9: 0.25 }
 
 export interface Search {
   best: number
@@ -106,8 +112,8 @@ export async function searchQuality(
   return good ?? { crf: best, score: bad?.crf === best ? bad.score : await measure(best) }
 }
 
-/** VMAF 3.2 crashes when one side has 16 pixels or less. */
-const MEASURABLE = 18
+/** With 32 pixels or less on one side, VMAF 3.2 gives another score each time, and sometimes crashes. */
+const MEASURABLE = 34
 
 /** Encodes some parts of a video with several qualities, and compares them with the original. */
 export async function chooseQuality(
@@ -121,7 +127,7 @@ export async function chooseQuality(
 ): Promise<Choice> {
   const range = rangeFor(job, goal)
   if (!ffmpeg.filters.has('libvmaf') || Math.min(job.look.width, job.look.height) < MEASURABLE) {
-    const crf = FORMATS[job.format].usual + Math.round((94 - goal) * (job.format === 'av1' ? 1.5 : 0.8))
+    const crf = FORMATS[job.format].usual + Math.round((94 - goal) * (isFine(job.format) ? 1.5 : 0.8))
     return { crf: Math.min(range.careful, Math.max(range.best, crf)), score: undefined }
   }
   const parts = samples(seconds, job.gif)
@@ -131,6 +137,25 @@ export async function chooseQuality(
     start: start ?? Math.round((range.best + range.careful) / 2),
     step: STEP[job.format],
   }
+  /** Compares two streams with the names `a` for the original and `b` for the new one. */
+  const compare = async (inputs: string[], graph: string): Promise<number> => {
+    const all = [...inputs, '-filter_complex', `${graph};[b][a]libvmaf=${model}n_threads=4`]
+    const messages = await ffmpeg.run([...all, '-f', 'null', '-'])
+    const score = /VMAF score: ([\d.]+)/.exec(messages)?.[1]
+    if (score === undefined) throw new Error('ffmpeg could not measure the quality')
+    return Number(score)
+  }
+  const measureClear = (crf: number, filters: string): Promise<number> =>
+    withFolder(async (folder) => {
+      const { inputs, graph } = partsOf(file, parts, filters, job)
+      const files = await encodeClear(ffmpeg, job, crf, { inputs, graph: graph + paceOf(job) }, folder)
+      const original = partsOf(file, parts, filters, job, files.length)
+      const made = decodeClear(files)
+      return compare(
+        [...made.inputs, ...original.inputs],
+        `${original.graph},${onBoth('o')}[a];${made.graph},${onBoth('n')}[b]`,
+      )
+    })
   const measure = (crf: number, filters: string): Promise<number> =>
     withTemporary(async (target) => {
       const { inputs, graph } = partsOf(file, parts, filters, job)
@@ -149,15 +174,12 @@ export async function chooseQuality(
       ]
       await ffmpeg.run([...from, ...videoArguments(job, crf), `file:${target}`])
       const original = partsOf(file, parts, filters, job, 1)
-      const compare =
-        `${original.graph},format=yuv420p[a];[0:V:0]${NUMBERED},format=yuv420p[b];` +
-        `[b][a]libvmaf=${model}n_threads=4`
-      const all = ['-i', `file:${target}`, ...original.inputs, '-filter_complex', compare]
-      const messages = await ffmpeg.run([...all, '-f', 'null', '-'])
-      const score = /VMAF score: ([\d.]+)/.exec(messages)?.[1]
-      if (score === undefined) throw new Error('ffmpeg could not measure the quality')
-      return Number(score)
+      return compare(
+        ['-i', `file:${target}`, ...original.inputs],
+        `${original.graph},format=yuv420p[a];[0:V:0]${NUMBERED},format=yuv420p[b]`,
+      )
     })
   // An HDR original gets the same normal colors before the comparison.
-  return withFilters(job.look, (filters) => searchQuality(search, goal, (crf) => measure(crf, filters)))
+  const run = job.look.alpha ? measureClear : measure
+  return withFilters(job.look, (filters) => searchQuality(search, goal, (crf) => run(crf, filters)))
 }

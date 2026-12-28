@@ -1,5 +1,5 @@
 /** A part of an MP4 or QuickTime file. It has a size, a name and content, which can be more boxes. */
-interface Box {
+export interface Box {
   name: string
   start: number
   /** Where the content starts, after the size and the name. */
@@ -16,7 +16,7 @@ const SMALL_NOTES = 1024
 /** Where a video was recorded. Phones write it into every file. */
 const PLACE = /\xa9xyz|loci|ISO6709/
 
-function boxesIn(file: Buffer, from: number, to: number): Box[] | undefined {
+export function boxesIn(file: Buffer, from: number, to: number): Box[] | undefined {
   const boxes: Box[] = []
   let at = from
   while (at + 8 <= to) {
@@ -35,6 +35,14 @@ function boxesIn(file: Buffer, from: number, to: number): Box[] | undefined {
   return boxes
 }
 
+/** Writes a box. */
+export function wrap(name: string, parts: Uint8Array[]): Buffer {
+  const header = Buffer.alloc(8)
+  header.writeUInt32BE(8 + parts.reduce((sum, part) => sum + part.length, 0))
+  header.write(name, 4, 'latin1')
+  return Buffer.concat([header, ...parts])
+}
+
 /** Copies the index without its notes. */
 function withoutNotes(file: Buffer, box: Box): Buffer {
   const parts = (boxesIn(file, box.content, box.end) ?? [])
@@ -42,10 +50,7 @@ function withoutNotes(file: Buffer, box: Box): Buffer {
     .map((inner) =>
       inner.name === 'trak' ? withoutNotes(file, inner) : file.subarray(inner.start, inner.end),
     )
-  const header = Buffer.alloc(8)
-  header.writeUInt32BE(8 + parts.reduce((sum, part) => sum + part.length, 0))
-  header.write(box.name, 4, 'latin1')
-  return Buffer.concat([header, ...parts])
+  return wrap(box.name, parts)
 }
 
 /** Calls `visit` for all boxes in the index. */
@@ -54,6 +59,13 @@ function walk(file: Buffer, from: number, to: number, visit: (box: Box) => void)
     visit(box)
     if (FOLDERS.has(box.name)) walk(file, box.content, box.end, visit)
   }
+}
+
+/** All boxes with a name in a file that starts with its index. */
+export function findBoxes(file: Buffer, wanted: string): Box[] {
+  const found: Box[] = []
+  walk(file, 0, file.length, (box) => void (box.name === wanted && found.push(box)))
+  return found
 }
 
 /**
@@ -184,4 +196,146 @@ export function typeOf(file: Buffer): string {
     })
   }
   return codecs.length > 0 ? `video/mp4; codecs="${codecs.join(', ')}"` : 'video/mp4'
+}
+
+const numbers = (values: number[]): Buffer => {
+  const bytes = Buffer.alloc(values.length * 4)
+  for (const [i, value] of values.entries()) bytes.writeUInt32BE(value, i * 4)
+  return bytes
+}
+
+/** A list in the index of a file that ffmpeg wrote. It starts with a version and its length. */
+const listIn = (file: Buffer, { content }: Box, columns = 1): number[] =>
+  Array.from({ length: file.readUInt32BE(content + 4) * columns }, (_, i) =>
+    file.readUInt32BE(content + 8 + i * 4),
+  )
+
+/** The pieces of a track, which take turns with those of other tracks. */
+interface Track {
+  /** All boxes in the index of the track, by their name. */
+  boxes: Map<string, Box>
+  pieces: { offset: number; samples: Buffer[] }[]
+}
+
+/** A file with one video, and maybe sound. */
+export interface Movie {
+  file: Buffer
+  /** The box that describes the codec. */
+  entry: Box
+  /** The data of each picture, in the order of the file. */
+  samples: Buffer[]
+  tracks: Track[]
+}
+
+function readTrack(file: Buffer, track: Box): Track {
+  const boxes = new Map<string, Box>()
+  walk(file, track.content, track.end, (box) => boxes.set(box.name, box))
+  const [sizes, chunks, offsets] = ['stsz', 'stsc', 'stco'].map((name) => boxes.get(name))
+  if (!sizes || !chunks || !offsets) throw new Error('its index is incomplete')
+  // Samples of the same size have no list.
+  const [same, count] = [file.readUInt32BE(sizes.content + 4), file.readUInt32BE(sizes.content + 8)]
+  const sizeOf = (i: number): number => same || file.readUInt32BE(sizes.content + 12 + i * 4)
+  // Each entry counts for all pieces until the next one: its first piece, and how many samples are in one.
+  const runs = listIn(file, chunks, 3)
+  let [run, next] = [0, 0]
+  const pieces = listIn(file, offsets).map((offset, i) => {
+    if (runs[run + 3] === i + 1) run += 3
+    const samples: Buffer[] = []
+    for (let at = offset, left = runs[run + 1]!; left > 0 && next < count; left--, next++) {
+      samples.push(file.subarray(at, at + sizeOf(next)))
+      at += sizeOf(next)
+    }
+    return { offset, samples }
+  })
+  return { boxes, pieces }
+}
+
+/** Reads a file that ffmpeg wrote. */
+export function readMovie(file: Buffer): Movie {
+  const index = boxesIn(file, 0, file.length)?.find(({ name }) => name === 'moov')
+  const tracks = (index ? (boxesIn(file, index.content, index.end) ?? []) : [])
+    .filter(({ name }) => name === 'trak')
+    .map((track) => readTrack(file, track))
+  const [video] = tracks
+  const list = video?.boxes.get('stsd')
+  const entry = list && boxesIn(file, list.content + 8, list.end)?.[0]
+  if (!video || !entry) throw new Error('its index is incomplete')
+  return { file, entry, samples: video.pieces.flatMap(({ samples }) => samples), tracks }
+}
+
+/** How many bytes come before the boxes in the description of a video. */
+const ENTRY = 78
+
+/**
+ * Writes a file with other data for each picture. `described` has new boxes for the description of the
+ * codec, and `brand` says what kind of file it is.
+ */
+export function withSamples(
+  { file, entry, tracks }: Movie,
+  samples: Buffer[],
+  described: Map<string, Buffer>,
+  brand: string,
+): Buffer {
+  let used = 0
+  const [video] = tracks
+  // The pieces stay in their order, so that the sound is still next to its pictures.
+  const pieces = tracks
+    .flatMap((track) => track.pieces.map(({ offset, samples: own }) => ({ track, offset, own })))
+    .toSorted((a, b) => a.offset - b.offset)
+    .map(({ track, own }) => {
+      const parts = track === video ? samples.slice(used, (used += own.length)) : own
+      return { track, bytes: Buffer.concat(parts) }
+    })
+  const description = wrap(entry.name, [
+    file.subarray(entry.content, entry.content + ENTRY),
+    ...(boxesIn(file, entry.content + ENTRY, entry.end) ?? []).map(
+      ({ name, start, end }) => described.get(name) ?? file.subarray(start, end),
+    ),
+  ])
+  const top = boxesIn(file, 0, file.length)!
+  const [type, index] = ['ftyp', 'moov'].map((wanted) => top.find(({ name }) => name === wanted)!)
+  const start = wrap('ftyp', [file.subarray(type!.content, type!.end), Buffer.from(brand, 'latin1')])
+
+  const inner = (box: Box): Box[] => boxesIn(file, box.content, box.end) ?? []
+  /** The index, when the data starts at a place in the file. */
+  const indexFor = (from: number): Buffer => {
+    const offsets = new Map<Track, number[]>(tracks.map((track) => [track, []]))
+    let at = from
+    for (const { track, bytes } of pieces) {
+      offsets.get(track)!.push(at)
+      at += bytes.length
+    }
+    const copy = (box: Box, track: Track): Buffer => {
+      const { name, content } = box
+      if (FOLDERS.has(name)) {
+        return wrap(
+          name,
+          inner(box).map((one) => copy(one, track)),
+        )
+      }
+      const places = offsets.get(track)!
+      if (name === 'stco') return wrap(name, [numbers([0, places.length, ...places])])
+      if (track === video && name === 'stsd') {
+        return wrap(name, [file.subarray(content, content + 8), description])
+      }
+      if (track === video && name === 'stsz') {
+        return wrap(name, [numbers([0, 0, samples.length, ...samples.map(({ length }) => length)])])
+      }
+      return file.subarray(box.start, box.end)
+    }
+    let next = 0
+    const boxes = inner(index!).map((box) =>
+      box.name === 'trak' ? copy(box, tracks[next++]!) : file.subarray(box.start, box.end),
+    )
+    return wrap('moov', boxes)
+  }
+  const before = start.length + indexFor(0).length + 8
+  return Buffer.concat([
+    start,
+    indexFor(before),
+    wrap(
+      'mdat',
+      pieces.map(({ bytes }) => bytes),
+    ),
+  ])
 }

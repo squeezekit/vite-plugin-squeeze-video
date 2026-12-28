@@ -74,12 +74,32 @@ async function check(element) {
   return result
 }
 
+/** The pixels in the corner of a transparent video, and in the middle of its circle. */
+async function checkGlass(element) {
+  if (element.readyState < 2) await wait(element, 'loadeddata')
+  const video = await open(element.currentSrc)
+  const canvas = Object.assign(document.createElement('canvas'), { width: 160, height: 90 })
+  const context = canvas.getContext('2d', { willReadFrequently: true })
+  const result = { file: element.currentSrc.split('/').pop() }
+  for (const time of [0.02, 1.02, 2.02]) {
+    await at(video, time)
+    context.clearRect(0, 0, 160, 90)
+    context.drawImage(video, 0, 0, 160, 90)
+    // The circle moves by one pixel with each of 30 pictures per second.
+    const middle = Math.min(50 + Math.floor(time * 30), 159)
+    result[time] = [2, middle].map((x) => [...context.getImageData(x, 45, 1, 1).data])
+  }
+  video.remove()
+  return result
+}
+
 const failed = (error) => String(error)
 const report = { width: innerWidth }
 window.report = (async () => {
   for (const element of document.querySelectorAll('video[data-name]')) {
     report[element.dataset.name] = await check(element).catch(failed)
   }
+  report.glass = await checkGlass(document.querySelector('#glass')).catch(failed)
   report.script = await open(clip).then((video) => [clip.split('/').pop(), video.videoWidth], failed)
   document.body.append(
     Object.assign(document.createElement('pre'), { textContent: JSON.stringify(report, null, 2) }),

@@ -13,6 +13,8 @@ The formats of new files, best first. `'auto'` uses AV1, and H.264 for browsers 
 
 A list sets the formats yourself. `['h264']` makes builds much faster, and `['av1']` writes no H.264, also when a browser needs it.
 
+This option is not for transparent videos. They become [HEVC and VP9](how-it-works.md#transparent-videos), because no other formats show them in all browsers.
+
 ### `quality`
 
 **Type:** `number`\
@@ -96,7 +98,7 @@ Adds missing `width` and `height`, so that the page does not move while videos l
 What happens to videos in `public/`. Scripts load them by their name, so the name cannot change.
 
 - `'clean'` moves the index of MP4 files to the front. The video stays exactly the same.
-- `'encode'` puts H.264 into MP4 files that keep their name.
+- `'encode'` puts H.264 into MP4 files that keep their name. Transparent videos stay the same.
 - `false` leaves them as they are.
 
 It is better to import videos in your code. They then get the best formats, and a name with a hash.

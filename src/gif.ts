@@ -9,6 +9,8 @@ export interface Gif {
   times: number[]
   /** The page shines through a place that no picture covers, or that a picture cleared. */
   open: boolean
+  /** ffmpeg paints a color in such a place. */
+  painted: boolean
 }
 
 /** What the plan and the encoder have to know about the pictures of a GIF. */
@@ -59,7 +61,7 @@ function read(file: Buffer, onDelay: (at: number) => void = () => {}): Gif {
   const [width, height] = [file.readUInt16LE(6), file.readUInt16LE(8)]
   const canvas = { left: 0, top: 0, right: width, bottom: height }
   const times: number[] = []
-  let open = false
+  let [open, painted] = [false, false]
   let last: Area | undefined
   /** The first picture has transparent pixels, which decides what ffmpeg paints before it. */
   let startsWithHoles = false
@@ -99,8 +101,13 @@ function read(file: Buffer, onDelay: (at: number) => void = () => {}): Gif {
       // Browsers make the whole GIF larger then, and ffmpeg cuts the picture.
       if (right - left > width || bottom - top > height) throw new Error('its first picture is too large')
       open = !covers(area, canvas)
+      painted = open && !hasHoles
       startsWithHoles = hasHoles
-    } else if (last.clears) open ||= !covers(area, last) || (hasHoles && last.leavesColor)
+    } else if (last.clears) {
+      const isLeft = !covers(area, last)
+      open ||= isLeft || (hasHoles && last.leavesColor)
+      painted ||= last.leavesColor && (isLeft || hasHoles)
+    }
     if (disposal < 2) isPainted = true
     times.push(delay < SHORTEST ? USUAL : delay)
     // The third way goes back to what was there before, which can be nothing.
@@ -112,7 +119,7 @@ function read(file: Buffer, onDelay: (at: number) => void = () => {}): Gif {
     skipBlocks()
   }
   if (times.length === 0) throw new Error('it has no picture')
-  return { width, height, times, open }
+  return { width, height, times, open, painted }
 }
 
 export const readGif = (file: Buffer): Gif => read(file)

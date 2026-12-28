@@ -4,8 +4,12 @@ This project follows [Semantic Versioning](https://semver.org).
 
 ## Unreleased
 
+- Makes transparent videos smaller, and keeps their transparency. `<video src="./logo.mov">` gets HEVC for Safari and VP9 for all other browsers, with a transparent poster. This works for ProRes 4444, QuickTime Animation, PNG, VP9, VP8, HEVC with alpha and GIF. It needs an ffmpeg with `libx265` and `libvpx-vp9`. Without them, transparent videos stay as they are
+- Videos that could be transparent, but are not in any picture, become AV1 and H.264 now. Before, they stayed as they were
+- Fixes HEVC videos with alpha, which are the transparent videos for Safari. Before, they lost their transparency and got a background
+- An element with transparent and other sources stays as it is. Before, browsers could show the wrong file
 - Turns GIF files in `<video>` elements into AV1 and H.264, for example `<video src="./demo.gif" autoplay loop muted playsinline>`. In `vite dev`, they become quick videos. A GIF that cannot become a video is shown as the poster, with a warning that says why
-- Fixes builds that stopped at videos with 16 pixels or less on one side
+- Fixes builds that stopped at very small videos. With 32 pixels or less on one side, a video gets the usual quality, because VMAF cannot measure it
 - Videos with less than 64 pixels on one side only get H.264. Newer Apple devices could not play the AV1 file, and showed nothing
 - Turns HDR videos, such as those from iPhones, into videos with normal colors. Before, they stayed as they were. They also get a poster now
 - Leaves Dolby Vision videos without a normal picture as they are. Before, they got wrong colors

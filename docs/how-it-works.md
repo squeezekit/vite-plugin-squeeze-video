@@ -3,7 +3,7 @@
 1. **Find videos.** The plugin sees `mp4`, `m4v`, `mov`, `webm`, `mkv`, `avi` and `ogv` files in `<video>` elements, in imports, in `import.meta.glob`, in `new URL('./intro.mp4', import.meta.url)` and in `public/`. It sees `gif` files only in `<video>` elements.
 2. **Look.** ffmpeg reads the size, the colors and the sound of each video.
 3. **Choose the quality.** Some parts of the video are encoded and compared with the original, until the smallest file with the right score is found.
-4. **Encode.** ffmpeg writes AV1 and H.264, for large and for small screens.
+4. **Encode.** ffmpeg writes AV1 and H.264, for large and for small screens. [Transparent videos](#transparent-videos) become HEVC and VP9.
 5. **Compare.** A new file that replaces the original has to be at least 15% smaller, because the video loses a little every time. An AV1 file is only used when it is at least 10% smaller than the H.264 file.
 6. **Write.** The results go to a cache.
 
@@ -68,7 +68,7 @@ A video in the background of a page often has a sound track that nobody ever hea
 
 A script can still find the element in another way, for example with `document.querySelector('video')`. If your page has a button for the sound, set [`sound: true`](options.md#sound) for this video.
 
-AAC with up to 200 kbit/s is copied without a change. Everything else becomes AAC.
+AAC with up to 200 kbit/s is copied without a change. Everything else becomes AAC. The VP9 file of a transparent video gets Opus instead, because WebM files cannot contain AAC.
 
 ## GIF files
 
@@ -90,17 +90,46 @@ You decide with the element. A GIF in an `<img>` stays the task of [`squeezeImag
 
 **Quality.** The new files look like the GIF, but its fine dots get softer. If you still have the recording that the GIF was made from, use that. It looks better, and it can be smaller: the AV1 file of a film clip had 96 kB instead of 134 kB.
 
-**No browser plays a GIF in a `<video>`.** That is why the original is never in the list of files, and why a video is also created when it is not much smaller. In `vite dev`, the plugin creates one quick video, which takes about a second for each GIF. Its quality is not measured, so look at a build before you judge it.
+**No browser plays a GIF in a `<video>`.** That is why the original is never in the list of files, and why a video is also created when it is not much smaller. In `vite dev`, the plugin creates one quick video, or two for a transparent GIF, which takes about a second for each GIF. Its quality is not measured, so look at a build before you judge it.
 
 **Some GIFs cannot become a video.** Then the element shows the GIF as its poster, also with [`poster: false`](options.md#poster). Chrome, Edge and Safari move it there as in an `<img>`, so your page still works. A warning says why it happened:
 
-| GIF                          | What to do                                               |
-| ---------------------------- | -------------------------------------------------------- |
-| Transparent in some pictures | Use `<img>`. Videos for all browsers are not transparent |
-| With only one picture        | Use `<img>`                                              |
-| No ffmpeg, or no `libx264`   | Install it, also for `vite dev`                          |
+| GIF                                                     | What to do                      |
+| ------------------------------------------------------- | ------------------------------- |
+| Transparent, and ffmpeg paints a color into empty parts | Use `<img>`                     |
+| Transparent, in a library                               | Use `<img>`                     |
+| With only one picture                                   | Use `<img>`                     |
+| No ffmpeg, or an encoder is missing                     | Install it, also for `vite dev` |
+
+The first kind is rare. Its pictures do not cover the whole GIF, and nothing in the file says that the rest is transparent.
 
 A `<video>` that already has a poster keeps it, and only shows that. In a library, the script contains one H.264 file as text, as Vite does it with all files.
+
+## Transparent videos
+
+No format with transparency works in all browsers. So a transparent video becomes two files:
+
+```html
+<video poster="/assets/logo-Dk2.webp" width="800" height="600" autoplay loop muted playsinline>
+  <source src="/assets/logo-C1x.mp4" type="video/quicktime; codecs='hvc1'" />
+  <source src="/assets/logo-B8q.webm" type="video/webm; codecs='vp9'" />
+</video>
+```
+
+| Browser               | HEVC in MP4                                    | VP9 in WebM            |
+| --------------------- | ---------------------------------------------- | ---------------------- |
+| Safari 13 and later   | Transparent                                    | Plays, with background |
+| Chrome, Edge, Firefox | With background on many systems, or not at all | Transparent            |
+
+A browser takes the first file that it can play, and does not look for transparency. That is why the order and the types are important. Safari has to see its file first. The type of this file says QuickTime and a short name for HEVC, although it is an MP4 file. Safari accepts this, and all other browsers go on to the next file. Keep both when you copy the markup to another place.
+
+This works for transparent videos of these kinds: ProRes 4444, QuickTime Animation and PNG in `.mov` files, VP9 and VP8 in `.webm` files, HEVC with alpha from Apple's tools, and [GIF files](#gif-files). Many files could be transparent, but no picture is. These become AV1 and H.264 like all other videos.
+
+- **The poster is transparent too.**
+- **Edges stay clean.** The plugin compares the new video with the original in front of black and in front of white. Files often contain other colors under their transparent parts, such as the room behind a person. New files get the colors of the edge there.
+- **All files or none.** ffmpeg needs `libx265` and `libvpx-vp9`, and `libopus` for sound. When one of them is missing, transparent videos stay as they are, and a warning says so. With only one new file, some visitors would see a background.
+- **Scripts get one URL**, and no single file is right for all browsers. So a transparent video in an import alone stays as it is. When [`build.target`](https://vite.dev/config/build-options#build-target) contains no Safari, scripts and elements get one VP9 file.
+- **Your own pair of files works too.** If you wrote one `<source>` for Safari and one for the others, the new files come first. An element whose sources are not all transparent stays as it is.
 
 ## HDR videos
 
@@ -118,14 +147,15 @@ Videos in `public/` only change with [`public: 'encode'`](options.md#public).
 
 ## Videos that stay as they are
 
-| Video                                 | Why                                                                      |
-| ------------------------------------- | ------------------------------------------------------------------------ |
-| Transparent                           | H.264 cannot be transparent, and Safari needs another format than Chrome |
-| Dolby Vision without a normal picture | Only special players know its colors. Streaming services use it          |
-| HDR with unusual colors               | ffmpeg cannot read them correctly                                        |
-| Interlaced                            | Old recordings for TV need other steps first                             |
-| Under 4 kB                            | Vite puts them into the page or script                                   |
-| With a query, such as `intro.mp4?x=1` | Another plugin may handle it                                             |
+| Video                                 | Why                                                                       |
+| ------------------------------------- | ------------------------------------------------------------------------- |
+| Transparent, in a script or `public/` | It has only one URL, and [Safari needs its own file](#transparent-videos) |
+| Transparent and HDR                   | The new colors are only made for normal videos                            |
+| Dolby Vision without a normal picture | Only special players know its colors. Streaming services use it           |
+| HDR with unusual colors               | ffmpeg cannot read them correctly                                         |
+| Interlaced                            | Old recordings for TV need other steps first                              |
+| Under 4 kB                            | Vite puts them into the page or script                                    |
+| With a query, such as `intro.mp4?x=1` | Another plugin may handle it                                              |
 
 The report says why a video stayed. For GIF files, there is [another list](#gif-files). MP4 files that stay still get their index at the front.
 
@@ -133,7 +163,7 @@ The report says why a video stayed. For GIF files, there is [another list](#gif-
 
 The build never fails because ffmpeg is missing. It prints one warning with the command to install it. MP4 files still get their index at the front, but no poster and no size. [GIF files](#gif-files) are shown as posters.
 
-Use ffmpeg 8 or later. Some builds of it lack a part. Without `libx264`, your own file is the one for devices that cannot play AV1. Without `libsvtav1`, there is only H.264. Without `libvmaf`, the plugin cannot measure and uses a careful quality, so files are a little larger. This is the case with the ffmpeg of Ubuntu. Without the filter `lut3d`, HDR videos stay as they are.
+Use ffmpeg 8 or later. Some builds of it lack a part. Without `libx264`, your own file is the one for devices that cannot play AV1. Without `libsvtav1`, there is only H.264. Without `libvmaf`, the plugin cannot measure and uses a careful quality, so files are a little larger. This is the case with the ffmpeg of Ubuntu. Without the filter `lut3d`, HDR videos stay as they are. Without `libx265` or `libvpx-vp9`, [transparent videos](#transparent-videos) stay.
 
 ## What to know
 

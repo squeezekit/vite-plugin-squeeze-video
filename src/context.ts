@@ -18,8 +18,9 @@ import {
 import { ffmpegHint, findFfmpeg, type Ffmpeg } from '@squeezekit/core/ffmpeg'
 import { TEXTURE_TOOLS } from '@squeezekit/core/textures'
 import { createFilter, type ResolvedConfig } from 'vite'
+import { ALPHA_VERSION, alphaLayer, isVisible, withAlpha } from './alpha.ts'
 import { GIF_FILE, analyze, type Analysis } from './analyze.ts'
-import { FORMATS, encode } from './encode.ts'
+import { FORMATS, WEBM_SOUND_ENCODER, encode } from './encode.ts'
 import { GIF_VERSION } from './gif.ts'
 import { cleanMp4, typeOf } from './mp4.ts'
 import { NAME, type ResolvedOptions, type Settings, type VideoFormat } from './options.ts'
@@ -30,11 +31,13 @@ import {
   playsEverywhere,
   reasonToKeep,
   strangeColors,
+  type ClearFormat,
   type EncodeJob,
+  type FileFormat,
   type Look,
 } from './plan.ts'
 import { createPoster, type PosterFormat } from './poster.ts'
-import { Report, type Entry } from './report.ts'
+import { FORMAT_NAMES, Report, type Entry } from './report.ts'
 import { chooseQuality, type Choice } from './search.ts'
 
 /** Raise this when the same options give other videos than before. For HDR colors, there is `HDR_VERSION`. */
@@ -61,6 +64,23 @@ const AVIF: Support = {
   opera: [71],
 }
 
+/**
+ * The first versions that show the page through a VP9 video. Safari plays such a file too, but with a
+ * background, so it is not in the list and always gets another one.
+ */
+const CLEAR_VP9: Support = { chrome: [70], edge: [79], firefox: [53], opera: [57] }
+
+/**
+ * What a `<source>` says about a transparent video. Only Safari may take the first one: Chrome plays HEVC
+ * too, and most of its versions show it with a background. No other browser plays a QuickTime file that
+ * says what it is, or a codec without its details. Safari takes both. It has to come first, because
+ * Safari would play the second one without its transparency.
+ */
+const CLEAR_TYPES: Record<ClearFormat, (sound: boolean) => string> = {
+  hevc: (sound) => `video/quicktime; codecs="hvc1${sound ? ', mp4a.40.2' : ''}"`,
+  vp9: (sound) => `video/webm; codecs="vp9${sound ? ', opus' : ''}"`,
+}
+
 /** Node.js cannot read larger files at once. */
 const LARGEST = 2 ** 31 - 1
 
@@ -70,6 +90,8 @@ export const WORTH_IT = 0.85
 const SMALLER = 0.9
 /** Safari says that it plays smaller AV1 files too. Then its decoder fails, and it tries no other file. */
 const SMALLEST_AV1 = 64
+/** x265 writes nothing for smaller pictures. */
+const SMALLEST_HEVC = 16
 /** A small version needs this much more pixels in the width of the large one. */
 const MUCH_WIDER = 1.4
 /** The longer side of a poster. It is only there until the video plays. */
@@ -133,6 +155,10 @@ export interface Context {
    * measured.
    */
   draft(file: string): Promise<string | undefined>
+  /** The same for a transparent GIF, which needs two videos. Nothing for all others. */
+  clearDraft(file: string): Promise<Version[] | undefined>
+  /** Whether the page is visible through a video. */
+  isTransparent(file: string): Promise<boolean>
   /** Why a GIF did not become a video. This is only known after one of the methods above. */
   whyGif(file: string): string | undefined
   /** What else an element needs. Nothing without ffmpeg. */
@@ -165,6 +191,8 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
   // The best format that all browsers play. Somebody who only wants AV1 gets it everywhere.
   const common = formats.find((format) => format === 'h264' || av1Everywhere) ?? formats[0]!
   const better = formats.slice(0, formats.indexOf(common))
+  // Safari would show the VP9 file with a background, so it needs its own file or no file changes.
+  const clearFormats: readonly ClearFormat[] = isSupported(CLEAR_VP9, target) ? ['vp9'] : ['hevc', 'vp9']
 
   const accepts = createFilter(options.include, options.exclude, { resolve: root })
   const special = options.videos.map(({ pattern, settings }) => ({
@@ -188,17 +216,40 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
     if (GIF_FILE.test(file)) gifs.set(file, reason)
   }
 
-  const ffmpegFor = async (file: string, look?: Look, encoder?: string): Promise<Ffmpeg | undefined> => {
+  /** Why transparent videos stay as they are, when this is only known after a try. */
+  const problems = new Map<string, string>()
+  let hasToldMissing = false
+  /** The encoders for a new file. A transparent video gets all files or none. */
+  const encodersFor = (format: FileFormat, sound: EncodeJob['sound']): string[] => {
+    if (format === 'av1' || format === 'h264') return [FORMATS[format].encoder]
+    const list = clearFormats.map((one) => FORMATS[one].encoder)
+    return sound ? [...list, WEBM_SOUND_ENCODER] : list
+  }
+
+  const ffmpegFor = async (
+    file: string,
+    look?: Look,
+    encoders: string[] = [],
+  ): Promise<Ffmpeg | undefined> => {
     const ffmpeg = await findFfmpeg({ root, chosen: options.ffmpeg })
     const reason = ffmpeg && look && cannotPaint(look, ffmpeg)
     if (reason) {
       keep(file, reason)
       return undefined
     }
+    const encoder = ffmpeg && encoders.find((name) => !ffmpeg.encoders.has(name))
     if (!ffmpeg) {
       if (GIF_FILE.test(file)) keep(file, `ffmpeg is missing. Install it with: ${ffmpegHint()}`)
       else report.needsFfmpeg(file)
-    } else if (encoder && !ffmpeg.encoders.has(encoder)) {
+    } else if (encoder && look?.alpha) {
+      const program = `${ffmpeg.file} ${ffmpeg.version}`
+      if (!hasToldMissing) {
+        report.warn(`${program} has no ${encoder}, so transparent videos stay as they are.`)
+      }
+      hasToldMissing = true
+      problems.set(file, `it is transparent, and ffmpeg has no ${encoder}`)
+      return undefined
+    } else if (encoder) {
       const name = encoder === FORMATS.av1.encoder ? 'AV1' : 'H.264'
       report.warn(`${ffmpeg.file} ${ffmpeg.version} has no ${encoder}, so there are no new ${name} files.`)
       if (GIF_FILE.test(file) && encoder === FORMATS[common].encoder) keep(file, `ffmpeg has no ${encoder}`)
@@ -224,11 +275,27 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
     return JSON.parse(await readFile(known.file, 'utf8')) as T
   }
 
-  const about = (file: string): Promise<Analysis | undefined> =>
-    remember(file, 'about', GIF_FILE.test(file) ? [GIF_VERSION] : [], async () => {
+  const analyses = new Map<string, Promise<Analysis | undefined>>()
+  const lookAt = async (file: string): Promise<Analysis | undefined> => {
+    const first = await remember(file, 'about', GIF_FILE.test(file) ? [GIF_VERSION] : [], async () => {
       const ffmpeg = await ffmpegFor(file)
       return ffmpeg && (() => analyze(ffmpeg, file))
     })
+    return (
+      first &&
+      withAlpha(file, first, (alpha) =>
+        remember(file, 'visible', [ALPHA_VERSION, alpha], async () => {
+          const ffmpeg = await ffmpegFor(file)
+          return ffmpeg && (() => isVisible(ffmpeg, file, alpha))
+        }),
+      )
+    )
+  }
+  const about = (file: string): Promise<Analysis | undefined> => {
+    let known = analyses.get(file)
+    if (!known) analyses.set(file, (known = lookAt(file)))
+    return known
+  }
 
   const choose = (
     file: string,
@@ -239,7 +306,7 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
   ): Promise<Choice | undefined> =>
     // Another element can use the same video without its sound. The pictures are the same.
     remember(file, 'quality', [{ ...job, sound: undefined }, goal, start], async () => {
-      const ffmpeg = await ffmpegFor(file, job.look, FORMATS[job.format].encoder)
+      const ffmpeg = await ffmpegFor(file, job.look, encodersFor(job.format, job.sound))
       return (
         ffmpeg &&
         (() => {
@@ -259,7 +326,7 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
   /** Creates a file in one format, or returns nothing when that is not possible. */
   const encoded = async (
     file: string,
-    format: VideoFormat,
+    format: FileFormat,
     unheard: boolean,
     maxWidth: number | undefined,
     /** Somebody waits for it in `vite dev`. */
@@ -268,14 +335,21 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
     const settings = settingsFor(file)
     const analysis = await about(file)
     if (!analysis) return undefined
-    const reason = reasonToKeep(analysis)
+    const isClear = format === 'hevc' || format === 'vp9'
+    const reason = reasonToKeep(analysis, isClear)
     if (reason) {
-      keep(file, reason)
+      // Afterwards, an element tries the usual formats, which would only say that the video is transparent.
+      if (isClear) problems.set(file, reason)
+      keep(file, problems.get(file) ?? reason)
       return undefined
     }
     const { maxSize, quality, sound } = settings
     const look = lookOf(analysis, maxSize, maxWidth)
     if (format === 'av1' && common !== 'av1' && Math.min(look.width, look.height) < SMALLEST_AV1) {
+      return undefined
+    }
+    if (format === 'hevc' && Math.min(look.width, look.height) < SMALLEST_HEVC) {
+      problems.set(file, 'it is transparent, and too small for the encoder')
       return undefined
     }
     // Somebody has already done the work. It would only lose quality.
@@ -292,10 +366,11 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
       : await choose(file, job, seconds, quality, large ? large.crf : undefined)
     if (!choice) return undefined
     const key = digest(await hash(file), fingerprint([VERSION, job, choice.crf]))
-    const name = `${safeStem(file, 'video')}${maxWidth ? '-small' : ''}.mp4`
+    const extension = format === 'vp9' ? 'webm' : 'mp4'
+    const name = `${safeStem(file, 'video')}${maxWidth ? '-small' : ''}.${extension}`
     let variant = await cache.find(key, name)
     if (!variant) {
-      const ffmpeg = await ffmpegFor(file, look, FORMATS[format].encoder)
+      const ffmpeg = await ffmpegFor(file, look, encodersFor(format, job.sound))
       if (!ffmpeg) return undefined
       variant = await cache.store(key, name, () =>
         encode(ffmpeg, file, job, choice.crf, (done) =>
@@ -304,7 +379,8 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
       )
     }
     const { size } = await stat(file)
-    return finish(file, variant, typeOf(await readFile(variant.file)), {
+    const type = isClear ? CLEAR_TYPES[format](job.sound !== false) : typeOf(await readFile(variant.file))
+    return finish(file, variant, type, {
       before: size,
       after: variant.bytes,
       video: {
@@ -314,6 +390,7 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
         choice,
         lostSound: analysis.sound !== undefined && job.sound === false,
         wasHdr: analysis.hdr,
+        isClear,
       },
     })
   }
@@ -374,13 +451,91 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
       !(playsEverywhere(analysis, file) || (av1Everywhere && analysis.codec === 'av1'))
     if (hasToChange || result.bytes < result.entry.before * WORTH_IT) return true
     const { format } = result.entry.video!
-    const name = format === 'av1' ? 'AV1' : 'H.264'
+    const name = FORMAT_NAMES[format]
     report.skipped(report.relative(file), '', `a new ${name} file would not be much smaller`)
     return false
   }
   const forAll = async (file: string, unheard: boolean): Promise<Result | undefined> => {
     const result = await make(file, common, unheard)
     return result && (await isWorthIt(file, result)) ? result : clean(file)
+  }
+
+  /**
+   * The files for a transparent video, best first. When one of them is not possible, there are none, because
+   * another browser would show the wrong one. A build worked before without them, so it never stops here.
+   */
+  const allClear = (
+    file: string,
+    unheard: boolean,
+    maxWidth?: number,
+    isDraft = false,
+  ): Promise<Result[] | undefined> =>
+    once(file, `clear ${unheard} ${maxWidth} ${isDraft}`, async () => {
+      try {
+        const list = await Promise.all(
+          clearFormats.map((format) => encoded(file, format, unheard, maxWidth, isDraft)),
+        )
+        const done = list.filter((result) => result !== undefined)
+        return done.length === list.length ? done : undefined
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        report.warn(`Cannot change the transparent video ${report.relative(file)}: ${reason}.`)
+        problems.set(file, `it is transparent, and new files failed: ${reason}`)
+        return undefined
+      }
+    })
+
+  /** The original of a transparent video, when it is one of the two files that a page needs. */
+  const ownClear = async (
+    file: string,
+    analysis: Analysis,
+  ): Promise<{ format: ClearFormat; version: Version } | undefined> => {
+    const { maxSize, sound } = settingsFor(file)
+    const isTooLarge = maxSize !== false && Math.max(analysis.width, analysis.height) > maxSize
+    if (isTooLarge || (sound === false && analysis.sound)) return undefined
+    if (/^vp[89]$/.test(analysis.codec) && /\.webm$/i.test(file)) {
+      return { format: 'vp9', version: { file: undefined, type: MIME['webm'] } }
+    }
+    // Safari only plays the usual one of the two names.
+    if ((await alphaLayer(file)) !== 'hvc1') return undefined
+    const type = CLEAR_TYPES.hevc(analysis.sound?.codec === 'aac')
+    return { format: 'hevc', version: { file: (await clean(file))?.file, type } }
+  }
+
+  /** What an element needs for a transparent video. */
+  const clearVersions = async (
+    file: string,
+    analysis: Analysis,
+    unheard: boolean,
+    smallWidth: number | false,
+  ): Promise<Version[] | undefined> => {
+    const [large, tiny] = await Promise.all([
+      allClear(file, unheard),
+      smallWidth ? allClear(file, unheard, smallWidth) : undefined,
+    ])
+    if (!large) return undefined
+    const own = await ownClear(file, analysis)
+    const list = large.map((result): Version => {
+      const { format } = result.entry.video!
+      if (own?.format === format && result.bytes >= result.entry.before * WORTH_IT) {
+        const reason = `a new ${FORMAT_NAMES[format]} file would not be much smaller`
+        report.skipped(report.relative(file), '', reason)
+        return own.version
+      }
+      report.changed(file, result.entry)
+      return { file: result.file, type: result.type }
+    })
+    // With only one of the small ones, Safari would take the wrong file on a phone.
+    if (!tiny?.every(({ bytes }, i) => bytes < large[i]!.bytes * SMALLER)) return list
+    return [...forLarge(list), ...tiny.map(({ file: name, type }) => ({ file: name, type }))]
+  }
+  /**
+   * Old browsers ignore `media` on videos and take the first file they can play. So the large ones come
+   * first, and small screens skip them.
+   */
+  const forLarge = (list: Version[]): Version[] => {
+    const media = `(min-width: ${(options.small as { screen: number }).screen + 1}px)`
+    return list.map((version) => ({ ...version, media }))
   }
 
   const isOwn = (file: string): boolean => created.has(path.normalize(file)) || !accepts(file)
@@ -396,6 +551,11 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
     cache,
     async squeeze(file) {
       if (isOwn(file)) return undefined
+      if (clearFormats.length === 1) {
+        const analysis = await about(file).catch(() => undefined)
+        const [only] = (analysis?.transparent && (await clearVersions(file, analysis, false, false))) || []
+        if (only) return only.file
+      }
       return told(file, await forAll(file, false))?.file
     },
     async versions(file, { unheard, small: canBeSmall }) {
@@ -403,8 +563,13 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
       const { size } = await stat(file)
       const analysis = await once(file, 'about', () => about(file))
       const { small } = options
-      const wide = analysis && !reasonToKeep(analysis) && lookOf(analysis, settingsFor(file).maxSize).width
+      const wide =
+        analysis && !reasonToKeep(analysis, true) && lookOf(analysis, settingsFor(file).maxSize).width
       const smallWidth = canBeSmall && small && wide && wide >= small.width * MUCH_WIDER && small.width
+      if (analysis?.transparent) {
+        const clear = await clearVersions(file, analysis, unheard, smallWidth || false)
+        if (clear) return clear
+      }
 
       const type = MIME[path.extname(file).slice(1).toLowerCase()]
       // A new file with normal colors is better than an HDR original, also when it is larger.
@@ -433,7 +598,7 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
       })
 
       const tiny: Result[] = []
-      if (smallWidth) {
+      if (smallWidth && !analysis.transparent) {
         const list = await Promise.all(formats.map((format) => make(file, format, unheard, smallWidth)))
         // A phone that plays AV1 would otherwise load the large file.
         const limit = Math.min(...large.map(({ bytes }) => bytes)) * SMALLER
@@ -448,10 +613,7 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
       if (best.entry) report.changed(file, best.entry)
       if (tiny.length === 0) return large.map(versionOf)
 
-      // Old browsers ignore `media` on videos and take the first file they can play. So the
-      // large ones come first, and small screens skip them.
-      const media = `(min-width: ${(small as { screen: number }).screen + 1}px)`
-      const list = [...large.map((result) => ({ ...versionOf(result), media })), ...tiny.map(versionOf)]
+      const list = [...forLarge(large.map(versionOf)), ...tiny.map(versionOf)]
       const hasCommon = tiny.some(({ entry }) => entry.video!.format === common)
       return hasCommon ? list : [...list, versionOf(fallback)]
     },
@@ -459,13 +621,23 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
       if (isOwn(file)) return undefined
       return (await once(file, 'draft', () => encoded(file, common, true, undefined, true)))?.file
     },
+    async clearDraft(file) {
+      const analysis = isOwn(file) ? undefined : await once(file, 'about', () => about(file))
+      const list = analysis?.transparent ? await allClear(file, true, undefined, true) : undefined
+      return list?.map(({ file: name, type }) => ({ file: name, type }))
+    },
+    async isTransparent(file) {
+      const analysis = isOwn(file) ? undefined : await about(file).catch(() => undefined)
+      return analysis?.transparent === true
+    },
     whyGif: (file) => gifs.get(file),
     async details(file, withPoster) {
       if (isOwn(file)) return undefined
       const analysis = await once(file, 'about', () => about(file))
       if (!analysis) return undefined
       const { width, height } = lookOf(analysis, settingsFor(file).maxSize)
-      if (!withPoster || analysis.transparent || strangeColors(analysis)) {
+      const isUnclear = analysis.transparent && reasonToKeep(analysis, true) !== undefined
+      if (!withPoster || isUnclear || strangeColors(analysis)) {
         return { width, height, poster: undefined }
       }
       const poster = await once(file, 'poster', async () => {
@@ -509,6 +681,8 @@ export const forDev = (context: Context): Context => ({
   options: { ...context.options, poster: false, dimensions: false },
   squeeze: (file) => context.draft(file),
   async versions(file) {
+    const clear = await context.clearDraft(file)
+    if (clear) return clear
     const draft = await context.draft(file)
     return draft === undefined ? undefined : [{ file: draft, type: undefined }]
   },

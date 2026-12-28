@@ -78,7 +78,7 @@ export function squeezeVideo(options: VideoOptions = {}): Plugin[] {
 
   /** Vite cannot tell the user of a library where a file is, and puts it into the script as text. */
   const asText = (file: string): string => {
-    const type = GIF_FILE.test(file) ? 'image/gif' : 'video/mp4'
+    const type = GIF_FILE.test(file) ? 'image/gif' : file.endsWith('.webm') ? 'video/webm' : 'video/mp4'
     return `data:${type};base64,${readFileSync(file, 'base64')}`
   }
 

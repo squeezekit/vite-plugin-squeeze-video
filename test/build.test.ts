@@ -272,32 +272,16 @@ describe('HTML', () => {
 })
 
 describe('videos that stay', () => {
-  it('are transparent ones, and the report says why', async () => {
-    const glass = await video({
-      picture: 'color=red@0.5',
-      extension: 'webm',
-      extra: [
-        '-vf',
-        'format=yuva420p',
-        '-c:v',
-        'libvpx-vp9',
-        '-pix_fmt',
-        'yuva420p',
-        '-crf',
-        '1',
-        '-b:v',
-        '0',
-      ],
-    })
+  it('are interlaced ones, and the report says why', async () => {
+    const extra = ['-c:v', 'libx264', '-crf', '4', '-flags', '+ildct', '-x264-params', 'tff=1']
+    const old = await video({ extra: ['-vf', 'setfield=tff', ...extra] })
     const { build, messages } = await fixture(
-      { 'index.html': html('<video src="a.webm"></video>'), 'main.js': '', 'a.webm': glass },
-      { report: 'verbose' },
+      { 'index.html': html('<video src="a.mp4"></video>'), 'main.js': '', 'a.mp4': old },
+      { report: 'verbose', poster: false },
     )
     const output = await build({ build: { assetsInlineLimit: 0 } })
-    expect(tidy(await output.text('index.html'))).toBe(
-      '<video width="320" height="180" src="a.webm"></video>',
-    )
-    expect(messages.join()).toContain('skipped a.webm: it is transparent')
+    expect(tidy(await output.text('index.html'))).toBe('<video width="320" height="180" src="a.mp4"></video>')
+    expect(messages.join()).toContain('skipped a.mp4: it is interlaced')
   })
 
   it('are AV1 ones, but other browsers get H.264', async () => {

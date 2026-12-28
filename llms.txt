@@ -1,6 +1,6 @@
 # @squeezekit/vite-plugin-squeeze-video
 
-> A Vite plugin that makes videos smaller at build time, without a visible difference. It writes AV1 and H.264, a smaller version for phones, and a poster. It needs ffmpeg, which the user installs.
+> A Vite plugin that makes videos smaller at build time, without a visible difference. It writes AV1 and H.264, a smaller version for phones, and a poster. Transparent videos stay transparent in all browsers. It needs ffmpeg, which the user installs.
 
 Install it with `npm install -D @squeezekit/vite-plugin-squeeze-video` and add `squeezeVideo()` to `plugins` in `vite.config.ts`. It needs Vite 8 or later and Node.js 26 or later, and works without options.
 
@@ -12,8 +12,9 @@ Important details:
 - An element gets several `<source>` elements, so scripts have to read `video.currentSrc` and not `video.src`.
 - Videos with `autoplay` and `muted` lose their sound track when no script can reach the element.
 - HDR videos, such as those from iPhones, get normal colors, and the HDR original is not offered anymore. Use `exclude` to keep one.
-- A GIF in `<video src="./demo.gif" autoplay loop muted playsinline>` becomes AV1 and H.264, often less than a tenth of the size. A GIF in an `<img>` or in an import alone does not change. A transparent GIF cannot become a video, so use `<img>` for it.
-- Transparent and interlaced videos stay as they are. The report says why.
+- A GIF in `<video src="./demo.gif" autoplay loop muted playsinline>` becomes AV1 and H.264, often less than a tenth of the size. A GIF in an `<img>` or in an import alone does not change. When a GIF cannot become a video, a warning says why. Use `<img>` for it.
+- A transparent video or GIF in a `<video>` becomes HEVC for Safari and VP9 for all other browsers, in this order. Do not change the order or the `type` of the two `<source>` elements, or Safari shows a background. It needs an ffmpeg with `libx265` and `libvpx-vp9`. In an import alone, a transparent video stays as it is.
+- Interlaced videos stay as they are. The report says why.
 - `vite dev` uses the original files, except for GIF files in `<video>`, which become quick videos.
 - Settings go into the plugin options or `SQUEEZEKIT_VIDEO_*` environment variables. There are no command line flags.
 - The license is BUSL-1.1, not an open source license. The plugin is free for people and companies with up to US $500,000 a year and up to 50 people. Larger companies need a [license](https://github.com/squeezekit/vite-plugin-squeeze-images/blob/main/docs/license.md), from US $49 a month. A bundle covers all SqueezeKit packages, from US $99 a month.

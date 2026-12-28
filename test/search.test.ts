@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test'
-import { rangeFor, samples, searchQuality } from '../src/search.ts'
+import type { Ffmpeg } from '@squeezekit/core/ffmpeg'
+import { chooseQuality, rangeFor, samples, searchQuality } from '../src/search.ts'
 import type { EncodeJob } from '../src/plan.ts'
 
 const RANGE = { best: 24, careful: 36, start: 30, step: 0.25 }
@@ -54,6 +55,23 @@ it('spreads the measured parts over long videos', () => {
   for (const [i, { start, length }] of short.entries()) {
     expect(start + length).toBeLessThanOrEqual(short[i + 1]?.start ?? 6.5)
   }
+})
+
+it('does not measure very small videos', async () => {
+  const measured: string[][] = []
+  const ffmpeg = {
+    filters: new Set(['libvmaf']),
+    run: async (args: string[]) => (measured.push(args), 'VMAF score: 95'),
+  } as unknown as Ffmpeg
+  const choose = (width: number, height: number) => {
+    const look = { width, height, every: 1, colors: undefined }
+    const job: EncodeJob = { format: 'h264', look, effort: 'fast', keyEvery: 30, sound: false }
+    return chooseQuality(ffmpeg, 'a.mp4', job, 1, 94)
+  }
+  expect(await choose(64, 32)).toEqual({ crf: 22, score: undefined })
+  expect(await choose(32, 64)).toEqual({ crf: 22, score: undefined })
+  expect(measured).toEqual([])
+  expect(await choose(34, 34)).toMatchObject({ score: 95 })
 })
 
 it('allows stronger compression for a lower goal', () => {

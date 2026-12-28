@@ -1,8 +1,8 @@
 import { Messages, count, formatBytes, type ReportLevel } from '@squeezekit/core'
 import { ffmpegHint } from '@squeezekit/core/ffmpeg'
 import type { Logger } from 'vite'
-import { NAME, type VideoFormat } from './options.ts'
-import type { EncodeJob } from './plan.ts'
+import { NAME } from './options.ts'
+import type { EncodeJob, FileFormat } from './plan.ts'
 import type { Choice } from './search.ts'
 
 export interface Entry {
@@ -10,26 +10,33 @@ export interface Entry {
   after: number
   /** Missing when the video itself did not change. */
   video?: {
-    format: VideoFormat
+    format: FileFormat
     width: number
     height: number
     choice: Choice
     lostSound: boolean
     wasHdr: boolean
+    isClear: boolean
   }
 }
 
-const FORMAT_NAMES: Record<VideoFormat, string> = { av1: 'AV1', h264: 'H.264' }
+export const FORMAT_NAMES: Record<FileFormat, string> = {
+  av1: 'AV1',
+  h264: 'H.264',
+  hevc: 'HEVC',
+  vp9: 'VP9',
+}
 
 /** Time between two messages about videos that take long. */
 const PATIENCE = 10_000
 
 function describe({ video }: Entry): string {
   if (!video) return 'only its index moved to the front'
-  const { format, width, height, choice, lostSound, wasHdr } = video
+  const { format, width, height, choice, lostSound, wasHdr, isClear } = video
   return [
     `${FORMAT_NAMES[format]}, ${width}x${height}`,
     choice.score === undefined ? `CRF ${choice.crf}` : `quality ${choice.score.toFixed(1)}`,
+    isClear && 'transparent',
     wasHdr && 'normal colors instead of HDR',
     lostSound && 'without its sound',
   ]

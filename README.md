@@ -46,6 +46,7 @@ Without ffmpeg, the build still works. Videos then stay as they are, and MP4 fil
 - **Small screens.** Phones get a version with fewer pixels.
 - **Normal colors.** HDR videos, such as those from iPhones, look right on all screens.
 - **GIF files.** `<video src="demo.gif">` gets real videos, which are often less than a tenth of the size.
+- **Transparent videos.** They get one file for Safari and one for all other browsers, because no format works in both.
 - **Posters.** Videos show their first picture while they load. Missing `width` and `height` are added, so the page does not move.
 - **No sound that nobody hears.** Videos in the background of a page lose their sound track.
 - **Starts fast.** MP4 files get their index at the front, so browsers can play them while they load.
@@ -85,7 +86,26 @@ Three examples, with the default options:
 | Screen recording, 792x416, 8 seconds   | 712 kB   | 220 kB        | 54 kB  | 82 kB  |
 | Simple animation, 480x360, 2.4 seconds | 224 kB   | 163 kB        | 28 kB  | 31 kB  |
 
-The animated WebP is what [`squeezeImages()`](https://github.com/squeezekit/vite-plugin-squeeze-images) creates for an `<img>`. It is the right way for transparent GIFs, which [cannot become videos](docs/how-it-works.md#gif-files).
+The animated WebP is what [`squeezeImages()`](https://github.com/squeezekit/vite-plugin-squeeze-images) creates for an `<img>`. Transparent GIFs become [transparent videos](#transparent-videos). A few GIFs [cannot become videos](docs/how-it-works.md#gif-files), and a warning says so. Use `<img>` for them.
+
+## Transparent videos
+
+Export the video with transparency, for example as ProRes 4444, and use it like any other:
+
+```html
+<video src="./logo.mov" autoplay loop muted playsinline></video>
+```
+
+Four examples of 3 seconds, with the default options:
+
+| Video                                  | Original | HEVC for Safari | VP9 for others |
+| -------------------------------------- | -------- | --------------- | -------------- |
+| Animated logo, 800x600, QuickTime      | 7.83 MB  | 323 kB          | 235 kB         |
+| The same as WebM                       | 796 kB   | 361 kB          | 262 kB         |
+| The same as GIF, 400x300               | 487 kB   | 135 kB          | 88 kB          |
+| People cut out, 640x360, ProRes, sound | 26.79 MB | 312 kB          | 299 kB         |
+
+The animated WebP of the GIF has 277 kB. [How transparent videos work](docs/how-it-works.md#transparent-videos), and why the order of the two files is important.
 
 ## Settings for some videos
 
@@ -122,7 +142,6 @@ There is also an [llms.txt](llms.txt) with a short summary and links to all docu
 Ideas for the next versions. They have no dates yet, and the order can change. If you need one of them, or something else, please [open an issue](https://github.com/squeezekit/vite-plugin-squeeze-video/issues).
 
 - **Long videos.** Create several qualities with HLS, so that a browser can change between them while it plays.
-- **Transparent videos.** Create one file for Safari and one for other browsers.
 
 ## Contributing
 

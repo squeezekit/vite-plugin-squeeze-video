@@ -46,7 +46,7 @@ export interface VideoOptions extends VideoSettings {
   /**
    * The formats of new files, best first. `'auto'` uses AV1, and H.264 for browsers and devices
    * that cannot play it. A video that a script loads is only one file, in a format that all
-   * browsers of `build.target` play.
+   * browsers of `build.target` play. Transparent videos become HEVC for Safari and VP9 for others.
    * @default 'auto'
    */
   formats?: 'auto' | VideoFormat[]

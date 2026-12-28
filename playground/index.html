@@ -3,6 +3,11 @@
   <head>
     <meta charset="utf-8" />
     <title>Videos</title>
+    <style>
+      .page {
+        background: #00c800;
+      }
+    </style>
     <link rel="icon" href="data:," />
     <script type="module" src="./main.js"></script>
   </head>
@@ -10,5 +15,8 @@
     <video data-name="hero" src="./videos/hero.mp4" autoplay muted loop playsinline></video>
     <video data-name="clip" src="./videos/clip.mp4" controls preload="none"></video>
     <video data-name="phone" src="./videos/phone.mov" controls preload="none"></video>
+    <div class="page">
+      <video id="glass" src="./videos/glass.mov" muted loop playsinline></video>
+    </div>
   </body>
 </html>

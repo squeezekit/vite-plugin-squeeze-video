@@ -1,5 +1,6 @@
 import type { Ffmpeg } from '@squeezekit/core/ffmpeg'
 import { encodeTexture } from '@squeezekit/core/textures'
+import { decoderOf } from './alpha.ts'
 import { withFilters } from './encode.ts'
 import type { Look } from './plan.ts'
 
@@ -19,10 +20,15 @@ export async function createPoster(
   format: PosterFormat,
 ): Promise<Uint8Array> {
   const chunks: Buffer[] = []
-  const input = ['-loglevel', 'error', '-i', `file:${file}`, '-map', '0:V:0', '-frames:v', '1']
+  const source = [...decoderOf(look.alpha), '-i', `file:${file}`]
+  const input = ['-loglevel', 'error', ...source, '-map', '0:V:0', '-frames:v', '1']
   const output = ['-c:v', 'png', '-f', 'image2pipe', 'pipe:1']
-  await withFilters({ ...look, every: 1 }, (filters) =>
-    ffmpeg.run([...input, '-vf', `${filters},format=rgb24`, ...output], (chunk) => chunks.push(chunk)),
+  const pixels = look.alpha ? 'rgba' : 'rgb24'
+  await withFilters(
+    { ...look, every: 1 },
+    (filters) =>
+      ffmpeg.run([...input, '-vf', `${filters},format=${pixels}`, ...output], (chunk) => chunks.push(chunk)),
+    true,
   )
   const { width, height } = look
   const settings = SETTINGS[format]

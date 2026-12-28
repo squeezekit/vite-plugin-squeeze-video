@@ -1,4 +1,5 @@
 import type { Ffmpeg } from '@squeezekit/core/ffmpeg'
+import { ALPHA_VERSION, type Alpha } from './alpha.ts'
 import type { Analysis } from './analyze.ts'
 import { GIF_VERSION, type Pictures } from './gif.ts'
 import { HDR_VERSION, signalOf, type Hdr } from './hdr.ts'
@@ -10,6 +11,13 @@ export interface Colors {
   primaries: string
   transfer: string
 }
+
+/**
+ * The formats of new files. No format with transparency plays in all browsers, so there are two
+ * for such videos: HEVC in MP4 for Safari, and VP9 in WebM for all others.
+ */
+export type FileFormat = VideoFormat | ClearFormat
+export type ClearFormat = 'hevc' | 'vp9'
 
 /** What a picture of the new video is like. */
 export interface Look {
@@ -23,10 +31,16 @@ export interface Look {
   hdr?: Hdr
   /** How many pixels a GIF needs on the right and at the bottom. Missing for all other videos. */
   gif?: { version: number; right: number; bottom: number }
+  /** How the original stores its transparency. Missing for all other videos. */
+  alpha?: Alpha & {
+    version: number
+    /** The original does not say its colors, so `colors` is a guess about them too. */
+    guessed: boolean
+  }
 }
 
 export interface EncodeJob {
-  format: VideoFormat
+  format: FileFormat
   look: Look
   effort: Effort
   /** Pictures that are stored as a whole come at least this often. */
@@ -45,8 +59,10 @@ const KEY_SECONDS = 5
 const CLOSE_KEYS = 0.55
 /** These store every picture as a whole, whatever the video is for. */
 const EDITING = new Set(['prores', 'dnxhd', 'mjpeg', 'rawvideo', 'huffyuv', 'ffv1', 'cfhd', 'png', 'qtrle'])
-/** AAC up to this many kilobits per second is small enough. */
+/** Sound up to this many kilobits per second is small enough. */
 const SMALL_SOUND = 200
+/** The sound that WebM files can contain. */
+const WEBM_SOUND = /^(?:opus|vorbis)$/
 
 const HD: Colors = { matrix: 'bt709', primaries: 'bt709', transfer: 'bt709' }
 const SD: Colors = { matrix: 'smpte170m', primaries: 'smpte170m', transfer: 'smpte170m' }
@@ -57,7 +73,7 @@ const SCREEN: Colors = { matrix: 'bt709', primaries: 'bt709', transfer: 'iec6196
  * Browsers guess the colors of an H.264 video from its size, and Safari does it in another way than
  * Chrome. Without a word about them, a new file of the same size looks like the original everywhere.
  */
-function withColors(look: Look, format: VideoFormat, { width, height }: Analysis): Look {
+function withColors(look: Look, format: FileFormat, { width, height }: Analysis): Look {
   const isSame = format === 'h264' && look.width === width && look.height === height
   return isSame && !look.hdr && !look.gif ? { ...look, colors: undefined } : look
 }
@@ -77,10 +93,17 @@ export function strangeColors({ dolbyOnly, hdr, colors }: Analysis): string | un
   return usual ? undefined : 'it has HDR colors of an unusual kind'
 }
 
-/** The reason why a video has to stay as it is. */
-export function reasonToKeep(analysis: Analysis): string | undefined {
+/**
+ * The reason why a video has to stay as it is. An element can have two files for a transparent one, and
+ * then `canBeClear` is true. A script only gets one.
+ */
+export function reasonToKeep(analysis: Analysis, canBeClear = false): string | undefined {
   if (analysis.gif?.count === 1) return 'it has only one picture'
-  if (analysis.transparent) return 'it is transparent, and MP4 files for all browsers are not'
+  if (analysis.transparent) {
+    if (!analysis.alpha) return analysis.problem ?? 'it is transparent, and ffmpeg cannot read that'
+    if (!canBeClear) return 'it is transparent, and no single file shows that in all browsers'
+    if (analysis.hdr) return 'it is transparent and has HDR colors'
+  }
   const strange = strangeColors(analysis)
   if (strange) return strange
   if (analysis.interlaced) return 'it is interlaced, like old recordings for TV'
@@ -103,31 +126,52 @@ export const playsEverywhere = ({ codec, pixels, sound }: Analysis, file: string
   /^yuvj?420p$/.test(pixels) &&
   (!sound || /^(?:aac|mp3)$/.test(sound.codec))
 
+/** Pixels with red, green and blue, as in PNG files and on screens. */
+const SCREEN_PIXELS = /^(?:gbr|rgb|bgr|argb|abgr|0rgb|0bgr|pal8|ya|gray)/
+
+/** The colors of a transparent video. They turn into RGB in between, so the new file has to say them. */
+function clearColors({ pixels, colors, height }: Analysis, isKnown: boolean): Colors {
+  if (SCREEN_PIXELS.test(pixels)) return SCREEN
+  if (!isKnown) return height >= 720 ? HD : SD
+  if (colors.some((name) => /^(?:bt470bg|smpte170m|smpte240m)$/.test(name))) return SD
+  return colors.includes(SCREEN.transfer) ? SCREEN : HD
+}
+
 export function lookOf(analysis: Analysis, maxSize: number | false, maxWidth?: number): Look {
-  const { width, height, rate, colors, gif } = analysis
+  const { width, height, rate, colors, gif, alpha } = analysis
   const scale = Math.min(1, maxSize ? maxSize / Math.max(width, height) : 1, maxWidth ? maxWidth / width : 1)
   if (gif) {
     // Many GIFs have an odd size. Scaling them by one pixel would blur text and thin lines.
     const [right, bottom] = scale === 1 ? [width % 2, height % 2] : [0, 0]
     const size = { width: even(width * scale + right), height: even(height * scale + bottom) }
-    return { ...size, every: 1, colors: SCREEN, gif: { version: GIF_VERSION, right, bottom } }
+    return {
+      ...size,
+      every: 1,
+      colors: SCREEN,
+      gif: { version: GIF_VERSION, right, bottom },
+      ...(alpha && { alpha: { ...alpha, version: ALPHA_VERSION, guessed: false } }),
+    }
   }
   // Most browsers look at the height when a video does not say its colors.
   const known = colors.some((name) => /^(?:bt|smpte|gbr|bt2020)/.test(name))
   const signal = signalOf(colors)
+  const guess = known ? undefined : height >= 720 ? HD : SD
   return {
     width: even(width * scale),
     height: even(height * scale),
     every: Math.max(1, Math.ceil(rate / MOST_PICTURES - 0.01)),
-    colors: signal ? HD : known ? undefined : height >= 720 ? HD : SD,
+    colors: alpha ? clearColors(analysis, known) : signal ? HD : guess,
     ...(signal && { hdr: { signal, range: colors.includes('pc') ? 'pc' : 'tv', version: HDR_VERSION } }),
+    ...(alpha && {
+      alpha: { ...alpha, version: ALPHA_VERSION, guessed: !known && !SCREEN_PIXELS.test(analysis.pixels) },
+    }),
   }
 }
 
 export function planJob(
   analysis: Analysis,
   look: Look,
-  format: VideoFormat,
+  format: FileFormat,
   { effort, sound: wanted }: { effort: Effort; sound: Settings['sound'] },
   /** The element never plays the sound. */
   unheard: boolean,
@@ -138,7 +182,11 @@ export function planJob(
   // A very short video has only one, which says nothing.
   const close = !EDITING.has(codec) && keySeconds <= CLOSE_KEYS && keySeconds < seconds * 0.9
   const keeps = sound && wanted !== false && (wanted === true || !(unheard || sound.silent))
-  const small = sound?.codec === 'aac' && sound.channels <= 2 && (sound.bitrate ?? Infinity) <= SMALL_SOUND
+  const isWebm = format === 'vp9'
+  const fits = isWebm ? WEBM_SOUND.test(sound?.codec ?? '') : sound?.codec === 'aac'
+  // WebM files do not say how much data their sound has. It is hardly ever more than this.
+  const bitrate = sound?.bitrate ?? (isWebm ? SMALL_SOUND : Infinity)
+  const small = fits && sound!.channels <= 2 && bitrate <= SMALL_SOUND
   return {
     format,
     look: withColors(look, format, analysis),
@@ -150,8 +198,8 @@ export function planJob(
       ? small
         ? 'copy'
         : sound.channels === 1
-          ? { channels: 1, bitrate: 96 }
-          : { channels: 2, bitrate: 160 }
+          ? { channels: 1, bitrate: isWebm ? 64 : 96 }
+          : { channels: 2, bitrate: isWebm ? 128 : 160 }
       : false,
     ...(gif && { gif }),
   }

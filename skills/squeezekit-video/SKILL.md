@@ -1,6 +1,6 @@
 ---
 name: squeezekit-video
-description: Set up, configure and debug @squeezekit/vite-plugin-squeeze-video, a Vite plugin that makes videos smaller at build time with ffmpeg (AV1, H.264, VMAF quality search, posters, versions for small screens). Use it when a project built with Vite or Vite+ has MP4, MOV, WebM or other video files, large animated GIFs, background or hero videos, slow video starts or layout shift around videos, and when the code mentions @squeezekit/vite-plugin-squeeze-video or squeezeVideo.
+description: Set up, configure and debug @squeezekit/vite-plugin-squeeze-video, a Vite plugin that makes videos smaller at build time with ffmpeg (AV1, H.264, transparent videos, VMAF quality search, posters, versions for small screens). Use it when a project built with Vite or Vite+ has MP4, MOV, WebM or other video files, large animated GIFs, transparent videos, background or hero videos, slow video starts or layout shift around videos, and when the code mentions @squeezekit/vite-plugin-squeeze-video or squeezeVideo.
 ---
 
 # SqueezeKit video plugin
@@ -53,13 +53,20 @@ A GIF in a `<video>` becomes AV1 and H.264, which are often less than a tenth of
 <video src="./demo.gif" autoplay loop muted playsinline aria-label="What it shows"></video>
 ```
 
-Write the `alt` text into `aria-label`, and keep the file. In React, the attributes are `autoPlay` and `playsInline`. The import of the GIF has to be in the same file as the `<video>`. Keep the `<img>` for transparent GIFs and for those with one picture. CSS rules for `img` do not count for the new element.
+Write the `alt` text into `aria-label`, and keep the file. In React, the attributes are `autoPlay` and `playsInline`. The import of the GIF has to be in the same file as the `<video>`. Keep the `<img>` for GIFs with one picture, and for those where the build warns that they cannot become a video. CSS rules for `img` do not count for the new element.
+
+## Transparent videos
+
+A transparent video or GIF in a `<video>` becomes HEVC for Safari and VP9 for all other browsers. Give the plugin the best original, such as ProRes 4444 in a `.mov` file, and write one `<video src>`. Check that `ffmpeg -encoders` lists `libx265`, `libvpx-vp9` and `libopus`. Otherwise these videos stay as they are.
+
+An import alone gets one URL, and no single file is right for all browsers. So put the import and the `<video>` into the same file.
 
 ## Common mistakes
 
 - Caching `node_modules/.cache` before `npm ci`, which deletes it. Restore the cache after the installation.
 - Reading `video.src` in a script. Use `video.currentSrc`.
 - Exporting HDR videos from an iPhone without HDR first. The plugin already gives them normal colors. If the user wants to keep the HDR, add the video to `exclude`.
+- Changing the order or the `type` of the two sources of a transparent video. `video/quicktime` is right for the MP4 file. Safari would show a background otherwise.
 - Using it for films and lectures. These need streaming with several qualities, such as HLS.
 - Looking for smaller videos in `vite dev`. They are only created in a build. GIF files in a `<video>` are the exception.
 - Passing the URL of a GIF to a component with a `<video>`. The plugin only sees GIF files that the element names itself.

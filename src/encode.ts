@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import { readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { Ffmpeg } from '@squeezekit/core/ffmpeg'
+import { decoderOf, filled } from './alpha.ts'
 import { withBrowserTimes, type Pictures } from './gif.ts'
 import { tableFor, type Hdr } from './hdr.ts'
-import { repairAv1 } from './mp4.ts'
-import type { Effort, VideoFormat } from './options.ts'
-import type { Colors, EncodeJob, Look } from './plan.ts'
+import { joinHevc } from './hevc.ts'
+import { readMovie, repairAv1 } from './mp4.ts'
+import type { Effort } from './options.ts'
+import type { Colors, EncodeJob, FileFormat, Look } from './plan.ts'
 
 interface Format {
   encoder: string
@@ -16,15 +18,32 @@ interface Format {
   /** Without a way to measure the quality. */
   usual: number
   presets: Record<Effort, string>
-  settings(keyEvery: number): string[]
+  /** `isMask` is for the gray pictures that say how opaque each place is. */
+  settings(keyEvery: number, isMask: boolean): string[]
 }
+
+/**
+ * The colors and the gray pictures of HEVC are two videos that become one. They need the same kinds of
+ * pictures in the same order, whatever is in them. Pictures that come before an earlier one (B-frames) are off, because
+ * x265 moves them when a scene changes, and only sees some changes in one of the two.
+ */
+const hevcParameters = (keyEvery: number, isMask: boolean): string =>
+  [
+    `keyint=${keyEvery}:min-keyint=${keyEvery}:scenecut=0:open-gop=0`,
+    'bframes=0:b-adapt=0:weightp=0',
+    // The result depends on these, so they are the same on every computer.
+    'frame-threads=4:pools=4:wpp=1',
+    'info=0:log-level=error',
+    // These make textures look better, and only add noise to edges.
+    ...(isMask ? ['range=full:psy-rd=0:psy-rdoq=0:aq-mode=0:cutree=0'] : []),
+  ].join(':')
 
 /**
  * `careful` is as far as the search goes. VMAF likes smooth pictures, and says that everything
  * is fine when skin loses its texture. Chosen by looking at enlarged parts of faces, rocks, water,
  * drawings and dark areas.
  */
-export const FORMATS: Record<VideoFormat, Format> = {
+export const FORMATS: Record<FileFormat, Format> = {
   av1: {
     encoder: 'libsvtav1',
     range: { best: 24, careful: 36 },
@@ -40,6 +59,42 @@ export const FORMATS: Record<VideoFormat, Format> = {
     presets: { fast: 'medium', balanced: 'slow', best: 'veryslow' },
     // The result depends on the number of threads, so it is the same on every computer.
     settings: (keyEvery) => ['-g', String(keyEvery), '-pix_fmt', 'yuv420p', '-threads', '8'],
+  },
+  hevc: {
+    encoder: 'libx265',
+    range: { best: 18, careful: 29 },
+    usual: 24,
+    presets: { fast: 'medium', balanced: 'slow', best: 'slower' },
+    settings: (keyEvery, isMask) => [
+      '-pix_fmt',
+      'yuv420p',
+      '-tag:v',
+      'hvc1',
+      '-x265-params',
+      hevcParameters(keyEvery, isMask),
+    ],
+  },
+  vp9: {
+    encoder: 'libvpx-vp9',
+    range: { best: 22, careful: 40 },
+    usual: 32,
+    presets: { fast: '4', balanced: '2', best: '1' },
+    settings: (keyEvery) => [
+      '-pix_fmt',
+      'yuva420p',
+      '-deadline',
+      'good',
+      '-b:v',
+      '0',
+      '-g',
+      String(keyEvery),
+      '-keyint_min',
+      String(keyEvery),
+      '-row-mt',
+      '1',
+      '-threads',
+      '8',
+    ],
   },
 }
 
@@ -73,26 +128,57 @@ const normalColors = (
   `scale=flags=accurate_rnd+full_chroma_int:out_color_matrix=${matrix}:out_range=tv`,
 ]
 
+/** One more pixel with the color of the last one. */
+const moreEdge = ({ right, bottom }: NonNullable<Look['gif']>): string[] =>
+  right || bottom
+    ? [`pad=iw+${right}:ih+${bottom}`, `fillborders=right=${right}:bottom=${bottom}:mode=smear`]
+    : []
+
 /** Turns the pictures of a GIF into those of a video. Its dither stays, because encoders smooth it anyway. */
 const videoColors = (
-  { right, bottom }: NonNullable<Look['gif']>,
+  gif: NonNullable<Look['gif']>,
   { primaries, transfer, matrix }: Colors,
   size: string,
 ) => [
   'format=gbrp',
-  // One more pixel with the color of the last one.
-  ...(right || bottom
-    ? [`pad=iw+${right}:ih+${bottom}`, `fillborders=right=${right}:bottom=${bottom}:mode=smear`]
-    : []),
+  ...moreEdge(gif),
   `scale=${size}:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=${matrix}:out_range=tv`,
   `setparams=colorspace=${matrix}:color_primaries=${primaries}:color_trc=${transfer}`,
 ]
 
+/** Keeps the transparency. The colors get 16 bits and are premultiplied until the size is right, or edges get dark. */
+function clearColors(
+  { width, height, gif }: Look,
+  { guessed }: NonNullable<Look['alpha']>,
+  { primaries, transfer, matrix }: Colors,
+  forImage: boolean,
+): string {
+  const named = `setparams=colorspace=${matrix}:color_primaries=${primaries}:color_trc=${transfer}`
+  const start = [
+    ...(guessed ? [named] : []),
+    ...(gif ? ['format=gbrap', ...moreEdge(gif)] : []),
+    'scale=flags=lanczos+accurate_rnd+full_chroma_int',
+    'format=gbrap16le',
+    'premultiply=inplace=1',
+    `scale=${width}:${height}:flags=lanczos+accurate_rnd`,
+  ]
+  const end = forImage
+    ? ['format=rgba']
+    : [
+        `scale=flags=accurate_rnd+full_chroma_int:out_color_matrix=${matrix}:out_range=tv`,
+        'format=yuva420p',
+        named,
+      ]
+  return `${start.join(',')},${filled(width, height)};[c]${end.join(',')}[v];[v][m]alphamerge`
+}
+
 /** Changes pictures to their new size. HDR colors need a file with a table. */
-function filtersFor({ width, height, every, colors, hdr, gif }: Look, table = ''): string {
+function filtersFor(look: Look, forImage: boolean, table = ''): string {
+  const { width, height, every, colors, hdr, gif, alpha } = look
   const list: string[] = []
   if (every > 1) list.push(`select='not(mod(n,${every}))'`)
-  if (hdr && colors) list.push(...normalColors(hdr, colors, `${width}:${height}`, table))
+  if (alpha && colors) list.push(clearColors(look, alpha, colors, forImage))
+  else if (hdr && colors) list.push(...normalColors(hdr, colors, `${width}:${height}`, table))
   else if (gif && colors) list.push(...videoColors(gif, colors, `${width}:${height}`))
   else {
     // This comes first, because `scale` can also turn a picture into RGB for a poster.
@@ -113,7 +199,7 @@ export function partsOf(
   file: string,
   parts: Part[],
   filters: string,
-  { gif }: Pick<EncodeJob, 'gif'>,
+  { gif, look }: Pick<EncodeJob, 'gif' | 'look'>,
   first = 0,
 ): { inputs: string[]; graph: string } {
   if (gif) {
@@ -126,7 +212,7 @@ export function partsOf(
   }
   const inputs = parts.flatMap(({ start, length }) => {
     const range = ['-ss', start.toFixed(3), '-t', length.toFixed(3)]
-    return [...range, '-i', `file:${file}`]
+    return [...decoderOf(look.alpha), ...range, '-i', `file:${file}`]
   })
   const streams = parts.map((_, i) => `[${first + i}:V:0]setpts=PTS-STARTPTS[p${i}]`)
   const joined = `${parts.map((_, i) => `[p${i}]`).join('')}concat=n=${parts.length}`
@@ -146,21 +232,24 @@ export const paceOf = ({ gif }: Pick<EncodeJob, 'gif'>): string =>
  */
 const inOrder = ({ format, gif }: EncodeJob): boolean => format === 'h264' && gif?.even === false
 
-export function videoArguments(job: EncodeJob, crf: number): string[] {
+export function videoArguments(job: EncodeJob, crf: number, isMask = false): string[] {
   const { encoder, presets, settings } = FORMATS[job.format]
-  const usual = ['-c:v', encoder, '-preset', presets[job.effort], '-crf', String(crf)]
-  return [...usual, ...settings(job.keyEvery), ...(inOrder(job) ? ['-bf', '0'] : [])]
+  const speed = job.format === 'vp9' ? '-cpu-used' : '-preset'
+  const usual = ['-c:v', encoder, speed, presets[job.effort], '-crf', String(crf)]
+  return [...usual, ...settings(job.keyEvery, isMask), ...(inOrder(job) ? ['-bf', '0'] : [])]
 }
 
 /**
  * Keeps the exact time of each picture. ffmpeg would guess a number of pictures per second, and move
  * all of them to it. It also forgets how long the last picture of an AV1 file stays.
  */
-const timesOf = ({ count, last }: Pictures, format: VideoFormat): string[] => {
+const timesOf = ({ count, last }: Pictures, format: FileFormat): string[] => {
   const clock = ['-enc_time_base', '1:100']
   if (format !== 'av1') return clock
   return [...clock, '-bsf:v', `setts=pts=PTS:dts=DTS:duration='if(eq(N,${count - 1}),${last}/TB,DURATION)'`]
 }
+
+export const WEBM_SOUND_ENCODER = 'libopus'
 
 /** Notes about the original and the encoder have no use in a browser. */
 const PLAIN = ['-map_metadata', '-1', '-map_chapters', '-1', '-fflags', '+bitexact'].concat(
@@ -177,13 +266,28 @@ export async function withTemporary<T>(use: (file: string) => Promise<T>, extens
   }
 }
 
+/** Runs something with a folder that is removed afterwards. */
+export async function withFolder<T>(use: (folder: string) => Promise<T>): Promise<T> {
+  const folder = await mkdtemp(path.join(tmpdir(), 'squeeze-video-'))
+  try {
+    return await use(folder)
+  } finally {
+    await rm(folder, { recursive: true, force: true })
+  }
+}
+
 /** Runs something with the filters for a look. The table for HDR colors only exists until it is done. */
-export function withFilters<T>(look: Look, use: (filters: string) => Promise<T>): Promise<T> {
+export function withFilters<T>(
+  look: Look,
+  use: (filters: string) => Promise<T>,
+  /** The result is an image, and not a video. This only matters for transparent ones. */
+  forImage = false,
+): Promise<T> {
   const { hdr } = look
-  if (!hdr) return use(filtersFor(look))
+  if (!hdr) return use(filtersFor(look, forImage))
   return withTemporary(async (table) => {
     await writeFile(table, tableFor(hdr.signal))
-    return use(filtersFor(look, table))
+    return use(filtersFor(look, forImage, table))
   }, 'cube')
 }
 
@@ -196,6 +300,84 @@ export const readProgress =
     const time = [...chunk.toString().matchAll(/^out_time_us=(\d+)/gm)].at(-1)?.[1]
     if (time) report(Number(time) / 1e6)
   }
+
+interface ClearRequest {
+  inputs: string[]
+  /** The filters for the pictures, without a name for the result. */
+  graph: string
+  sound?: string[]
+  /** What keeps the times of a GIF. */
+  times?: string[]
+}
+
+/**
+ * Encodes a transparent video. For HEVC, the result are two files with the colors and with the gray
+ * pictures, and for VP9 it is one.
+ */
+export async function encodeClear(
+  ffmpeg: Ffmpeg,
+  job: EncodeJob,
+  crf: number,
+  { inputs, graph, sound = ['-an'], times = [] }: ClearRequest,
+  folder: string,
+  onData?: (chunk: Buffer) => void,
+): Promise<string[]> {
+  const from = ['-loglevel', 'error', '-progress', 'pipe:1', ...inputs, '-filter_complex']
+  const plain = ['-sn', '-dn', ...PLAIN, '-fps_mode', 'passthrough', ...times]
+  if (job.format === 'hevc') {
+    const [colors, mask] = ['colors', 'mask'].map((name) => path.join(folder, `${name}.mp4`)) as [
+      string,
+      string,
+    ]
+    const split =
+      'split[x][y];[x]format=yuv420p[colors];[y]alphaextract,scale=out_range=pc,format=yuv420p[mask]'
+    await ffmpeg.run(
+      [
+        ...from,
+        `${graph},${split}`,
+        '-map',
+        '[colors]',
+        ...sound,
+        ...plain,
+        ...videoArguments(job, crf),
+        `file:${colors}`,
+        '-map',
+        '[mask]',
+        '-an',
+        ...plain,
+        ...videoArguments(job, crf, true),
+        `file:${mask}`,
+      ],
+      onData,
+    )
+    return [colors, mask]
+  }
+  const file = path.join(folder, 'video.webm')
+  const [first, second] = ['1', '2'].map((pass) => [
+    '-pass',
+    pass,
+    '-passlogfile',
+    path.join(folder, 'passes'),
+  ])
+  const all = [...from, `${graph}[v]`, '-map', '[v]']
+  const pictures = [...plain, ...videoArguments(job, crf)]
+  await ffmpeg.run([...all, '-an', ...pictures, ...first!, '-f', 'null', '-'])
+  // Browsers need the index to jump, and it is at the end otherwise.
+  await ffmpeg.run([...all, ...sound, ...pictures, ...second!, '-cues_to_front', '1', `file:${file}`], onData)
+  return [file]
+}
+
+/** The inputs and filters that show the files of a transparent video as one. */
+export function decodeClear(files: string[]): { inputs: string[]; graph: string } {
+  const [file, mask] = files
+  if (!mask) {
+    return { inputs: ['-c:v', 'libvpx-vp9', '-i', `file:${file}`], graph: `[0:V:0]${NUMBERED}` }
+  }
+  return {
+    inputs: ['-i', `file:${file}`, '-i', `file:${mask}`],
+    graph: `[0:V:0]${NUMBERED}[x];[1:V:0]${NUMBERED},extractplanes=y[y];[x][y]alphamerge`,
+  }
+}
 
 /** Creates a new file. The same input and settings always give the same bytes with one ffmpeg. */
 export function encode(
@@ -211,8 +393,31 @@ export function encode(
       ? ['-an']
       : sound === 'copy'
         ? ['-map', '0:a:0', '-c:a', 'copy']
-        : ['-map', '0:a:0', '-c:a', 'aac', '-b:a', `${sound.bitrate}k`, '-ac', String(sound.channels)]
+        : [
+            '-map',
+            '0:a:0',
+            '-c:a',
+            job.format === 'vp9' ? WEBM_SOUND_ENCODER : 'aac',
+            '-b:a',
+            `${sound.bitrate}k`,
+            '-ac',
+            String(sound.channels),
+          ]
+  const createClear = (source: string, filters: string): Promise<Buffer> =>
+    withFolder(async (folder) => {
+      const inputs = [...decoderOf(look.alpha), '-i', `file:${source}`]
+      const request = {
+        inputs,
+        graph: `[0:V:0]${filters}`,
+        sound: heard,
+        ...(gif && { times: timesOf(gif, job.format) }),
+      }
+      const files = await encodeClear(ffmpeg, job, crf, request, folder, readProgress(report))
+      const [first, second] = await Promise.all(files.map((name) => readFile(name)))
+      return second ? joinHevc(readMovie(first!), readMovie(second)) : first!
+    })
   const create = async (source: string, target: string, filters: string): Promise<Buffer> => {
+    if (look.alpha) return createClear(source, filters)
     const from = ['-loglevel', 'error', '-progress', 'pipe:1', '-i', `file:${source}`, '-map', '0:V:0']
     const pictures = ['-vf', filters, '-fps_mode', 'passthrough', ...videoArguments(job, crf)]
     if (gif) pictures.push(...timesOf(gif, job.format))
