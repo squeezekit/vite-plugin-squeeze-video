@@ -1,5 +1,15 @@
 import type { Ffmpeg } from '@squeezekit/core/ffmpeg'
-import { FORMATS, NUMBERED, partsOf, videoArguments, withTemporary, type Part } from './encode.ts'
+import {
+  FORMATS,
+  NUMBERED,
+  paceOf,
+  partsOf,
+  videoArguments,
+  withFilters,
+  withTemporary,
+  type Part,
+} from './encode.ts'
+import type { Pictures } from './gif.ts'
 import type { VideoFormat } from './options.ts'
 import type { EncodeJob } from './plan.ts'
 
@@ -20,8 +30,20 @@ const MOST_TRIALS = 4
 /** Above this height, VMAF needs a model for large screens. */
 const LARGE = 1440
 
+/** The same for GIFs, in pictures. */
+const SHORT_GIF = 100
+const PART_PICTURES = 25
+
 /** The parts of a video that are measured. They are spread over its whole length. */
-export function samples(seconds: number): Part[] {
+export function samples(seconds: number, gif?: Pictures): Part[] {
+  if (gif) {
+    const { count } = gif
+    if (count <= SHORT_GIF) return [{ start: 0, length: count }]
+    return Array.from({ length: PARTS }, (_, i) => ({
+      start: Math.round(((i + 0.5) / PARTS) * count - PART_PICTURES / 2),
+      length: PART_PICTURES,
+    }))
+  }
   if (seconds <= SHORT) return [{ start: 0, length: SHORT + 1 }]
   return Array.from({ length: PARTS }, (_, i) => ({
     start: ((i + 0.5) / PARTS) * seconds - PART_SECONDS / 2,
@@ -84,6 +106,9 @@ export async function searchQuality(
   return good ?? { crf: best, score: bad?.crf === best ? bad.score : await measure(best) }
 }
 
+/** VMAF 3.2 crashes when one side has 16 pixels or less. */
+const MEASURABLE = 18
+
 /** Encodes some parts of a video with several qualities, and compares them with the original. */
 export async function chooseQuality(
   ffmpeg: Ffmpeg,
@@ -95,27 +120,35 @@ export async function chooseQuality(
   start?: number,
 ): Promise<Choice> {
   const range = rangeFor(job, goal)
-  if (!ffmpeg.filters.has('libvmaf')) {
+  if (!ffmpeg.filters.has('libvmaf') || Math.min(job.look.width, job.look.height) < MEASURABLE) {
     const crf = FORMATS[job.format].usual + Math.round((94 - goal) * (job.format === 'av1' ? 1.5 : 0.8))
     return { crf: Math.min(range.careful, Math.max(range.best, crf)), score: undefined }
   }
-  const parts = samples(seconds)
+  const parts = samples(seconds, job.gif)
   const model = job.look.height >= LARGE ? 'model=version=vmaf_4k_v0.6.1:' : ''
   const search = {
     ...range,
     start: start ?? Math.round((range.best + range.careful) / 2),
     step: STEP[job.format],
   }
-  return searchQuality(search, goal, (crf) =>
+  const measure = (crf: number, filters: string): Promise<number> =>
     withTemporary(async (target) => {
-      const { inputs, graph } = partsOf(file, parts, job.look)
+      const { inputs, graph } = partsOf(file, parts, filters, job)
       const [quiet, plain] = [
         ['-loglevel', 'error'],
         ['-an', '-fps_mode', 'passthrough'],
       ]
-      const from = [...quiet, ...inputs, '-filter_complex', `${graph}[v]`, '-map', '[v]', ...plain]
+      const from = [
+        ...quiet,
+        ...inputs,
+        '-filter_complex',
+        `${graph}${paceOf(job)}[v]`,
+        '-map',
+        '[v]',
+        ...plain,
+      ]
       await ffmpeg.run([...from, ...videoArguments(job, crf), `file:${target}`])
-      const original = partsOf(file, parts, job.look, 1)
+      const original = partsOf(file, parts, filters, job, 1)
       const compare =
         `${original.graph},format=yuv420p[a];[0:V:0]${NUMBERED},format=yuv420p[b];` +
         `[b][a]libvmaf=${model}n_threads=4`
@@ -124,6 +157,7 @@ export async function chooseQuality(
       const score = /VMAF score: ([\d.]+)/.exec(messages)?.[1]
       if (score === undefined) throw new Error('ffmpeg could not measure the quality')
       return Number(score)
-    }),
-  )
+    })
+  // An HDR original gets the same normal colors before the comparison.
+  return withFilters(job.look, (filters) => searchQuality(search, goal, (crf) => measure(crf, filters)))
 }

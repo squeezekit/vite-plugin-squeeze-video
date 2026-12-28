@@ -1,6 +1,6 @@
 ---
 name: squeezekit-video
-description: Set up, configure and debug @squeezekit/vite-plugin-squeeze-video, a Vite plugin that makes videos smaller at build time with ffmpeg (AV1, H.264, VMAF quality search, posters, versions for small screens). Use it when a project built with Vite or Vite+ has MP4, MOV, WebM or other video files, background or hero videos, slow video starts or layout shift around videos, and when the code mentions @squeezekit/vite-plugin-squeeze-video or squeezeVideo.
+description: Set up, configure and debug @squeezekit/vite-plugin-squeeze-video, a Vite plugin that makes videos smaller at build time with ffmpeg (AV1, H.264, VMAF quality search, posters, versions for small screens). Use it when a project built with Vite or Vite+ has MP4, MOV, WebM or other video files, large animated GIFs, background or hero videos, slow video starts or layout shift around videos, and when the code mentions @squeezekit/vite-plugin-squeeze-video or squeezeVideo.
 ---
 
 # SqueezeKit video plugin
@@ -45,13 +45,24 @@ Start without options. The defaults suit most projects.
 
 Read [references/options.md](references/options.md) for every option, its type and default, and the environment variables. Do not guess option names: a wrong one stops the build. [references/how-it-works.md](references/how-it-works.md) explains the limits.
 
+## Replace large GIFs
+
+A GIF in a `<video>` becomes AV1 and H.264, which are often less than a tenth of the size. Suggest this for animated GIFs in `<img>` elements, and change them when the user agrees:
+
+```html
+<video src="./demo.gif" autoplay loop muted playsinline aria-label="What it shows"></video>
+```
+
+Write the `alt` text into `aria-label`, and keep the file. In React, the attributes are `autoPlay` and `playsInline`. The import of the GIF has to be in the same file as the `<video>`. Keep the `<img>` for transparent GIFs and for those with one picture. CSS rules for `img` do not count for the new element.
+
 ## Common mistakes
 
 - Caching `node_modules/.cache` before `npm ci`, which deletes it. Restore the cache after the installation.
 - Reading `video.src` in a script. Use `video.currentSrc`.
-- Using an HDR video from an iPhone. It stays as it is, so export it without HDR first.
+- Exporting HDR videos from an iPhone without HDR first. The plugin already gives them normal colors. If the user wants to keep the HDR, add the video to `exclude`.
 - Using it for films and lectures. These need streaming with several qualities, such as HLS.
-- Looking for smaller videos in `vite dev`. They are only created in a build.
+- Looking for smaller videos in `vite dev`. They are only created in a build. GIF files in a `<video>` are the exception.
+- Passing the URL of a GIF to a component with a `<video>`. The plugin only sees GIF files that the element names itself.
 
 ## Check the result
 

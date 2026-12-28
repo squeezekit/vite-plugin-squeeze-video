@@ -9,7 +9,14 @@ export interface Entry {
   before: number
   after: number
   /** Missing when the video itself did not change. */
-  video?: { format: VideoFormat; width: number; height: number; choice: Choice; lostSound: boolean }
+  video?: {
+    format: VideoFormat
+    width: number
+    height: number
+    choice: Choice
+    lostSound: boolean
+    wasHdr: boolean
+  }
 }
 
 const FORMAT_NAMES: Record<VideoFormat, string> = { av1: 'AV1', h264: 'H.264' }
@@ -19,10 +26,11 @@ const PATIENCE = 10_000
 
 function describe({ video }: Entry): string {
   if (!video) return 'only its index moved to the front'
-  const { format, width, height, choice, lostSound } = video
+  const { format, width, height, choice, lostSound, wasHdr } = video
   return [
     `${FORMAT_NAMES[format]}, ${width}x${height}`,
     choice.score === undefined ? `CRF ${choice.crf}` : `quality ${choice.score.toFixed(1)}`,
+    wasHdr && 'normal colors instead of HDR',
     lostSound && 'without its sound',
   ]
     .filter(Boolean)

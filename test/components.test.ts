@@ -6,10 +6,16 @@ import vue from '@vitejs/plugin-vue'
 import type { InlineConfig, PluginOption } from 'vite'
 import { beforeAll, describe, expect, it } from 'vite-plus/test'
 import type { VideoOptions } from '../src/index.ts'
+import { NOTHING, RED, gif, moving } from './gifs.ts'
 import { fixture, page, type Files, type Fixture } from './helpers.ts'
 import { TONE, video } from './videos.ts'
 
 const MODERN: InlineConfig = { build: { target: ['chrome125', 'firefox125', 'edge125'] } }
+
+const GIF = moving([10, 10, 50])
+const GLASS = gif({
+  pictures: [0, 9].map((from) => ({ pixel: (x) => (x < from ? RED : NOTHING), transparent: NOTHING })),
+})
 
 let clip: Buffer
 beforeAll(async () => {
@@ -62,7 +68,14 @@ async function render(
 ): Promise<Rendered> {
   const { plugin, files } = frameworks[name]
   const result = await fixture(
-    { 'index.html': page(), 'package.json': '{"type":"module"}', 'a.mp4': clip, ...files(body, script) },
+    {
+      'index.html': page(),
+      'package.json': '{"type":"module"}',
+      'a.mp4': clip,
+      'a.gif': GIF,
+      'glass.gif': GLASS,
+      ...files(body, script),
+    },
     { report: 'verbose', effort: 'fast', ...options },
     [plugin()],
   )
@@ -112,6 +125,42 @@ describe.each(['react', 'vue', 'svelte'] as const)('%s', (name) => {
     expect(html).toBe(`<main><video ${extras('avif')} src="/assets/a-HASH.mp4"></video></main>`)
   })
 
+  it('turns a GIF into videos, and keeps it in an <img>', async () => {
+    const [load, url] = name === 'vue' ? ['', 'src="./a.gif"'] : [`import gif from './a.gif'`, 'src={gif}']
+    const { html, messages } = await render(name, `<video loop ${url} /><img ${url} alt="" />`, {
+      script: load,
+      config: { build: { assetsInlineLimit: 0 } },
+    })
+    const start = '<main><video poster="/assets/a-HASH.webp" width="96" height="64" loop>'
+    // React asks for the image early.
+    expect(html.slice(html.indexOf('<main>'))).toBe(
+      `${start}${sources('')}</video><img src="/assets/a-HASH.gif" alt></main>`,
+    )
+    expect(messages.join('\n')).not.toContain('cannot become a video')
+  })
+
+  it('shows a transparent GIF as the poster', async () => {
+    const [load, url] =
+      name === 'vue' ? ['', 'src="./glass.gif"'] : [`import gif from './glass.gif'`, 'src={gif}']
+    const { html, messages } = await render(name, `<video ${url}></video>`, {
+      script: load,
+      config: { build: { assetsInlineLimit: 0 } },
+    })
+    expect(html).toBe(
+      '<main><video poster="/assets/glass-HASH.gif" src="/assets/glass-HASH.gif"></video></main>',
+    )
+    expect(messages.join('\n')).toMatch(/App\.\w+:\d+ glass\.gif cannot become a video: it is transparent/)
+  })
+
+  it('warns when code decides which GIF is shown', async () => {
+    const choice = name === 'vue' ? ':src="url ? gif : other"' : 'src={url ? gif : other}'
+    const load = `import gif from './a.gif'\nconst other = ''`
+    const { messages } = await render(name, `<video ${choice}></video>`, { script: load })
+    expect(messages.join('\n')).toMatch(
+      /\.\/a\.gif cannot become a video: its URL is only known at runtime\. Write one element for each GIF\. No browser plays a GIF in <video>, so the element shows nothing\./,
+    )
+  })
+
   it('works with sources', async () => {
     const body = `<video controls><source ${src} type="video/mp4" /></video>`
     const { html } = await render(name, body, { script })
@@ -155,6 +204,11 @@ it('does not lose the attributes of a spread in React', async () => {
   const after = await render('react', '<video src={a} {...props} />', { script })
   expect(after.html).toBe('<main><video src="y.mp4" loop></video></main>')
   expect(after.messages.join('\n')).toContain('other attributes can replace its URL')
+  const moving = `import a from './a.gif'\nconst props = {}`
+  const { messages } = await render('react', '<video src={a} {...props} />', { script: moving })
+  expect(messages.join('\n')).toContain(
+    'a.gif cannot become a video: other attributes can replace its URL. Write it after them.',
+  )
   const before = await render('react', '<video {...props} src={a} />', { script })
   // The spread can have a poster and a size, and it has a `src`, so the element keeps its own.
   expect(before.html).toBe('<main><video src="/assets/a-HASH.mp4" loop></video></main>')

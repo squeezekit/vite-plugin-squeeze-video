@@ -15,19 +15,29 @@ import {
   type Support,
   type Variant,
 } from '@squeezekit/core'
-import { findFfmpeg, type Ffmpeg } from '@squeezekit/core/ffmpeg'
+import { ffmpegHint, findFfmpeg, type Ffmpeg } from '@squeezekit/core/ffmpeg'
 import { TEXTURE_TOOLS } from '@squeezekit/core/textures'
 import { createFilter, type ResolvedConfig } from 'vite'
-import { analyze, type Analysis } from './analyze.ts'
+import { GIF_FILE, analyze, type Analysis } from './analyze.ts'
 import { FORMATS, encode } from './encode.ts'
+import { GIF_VERSION } from './gif.ts'
 import { cleanMp4, typeOf } from './mp4.ts'
 import { NAME, type ResolvedOptions, type Settings, type VideoFormat } from './options.ts'
-import { lookOf, planJob, playsEverywhere, reasonToKeep, type EncodeJob, type Look } from './plan.ts'
+import {
+  cannotPaint,
+  lookOf,
+  planJob,
+  playsEverywhere,
+  reasonToKeep,
+  strangeColors,
+  type EncodeJob,
+  type Look,
+} from './plan.ts'
 import { createPoster, type PosterFormat } from './poster.ts'
 import { Report, type Entry } from './report.ts'
 import { chooseQuality, type Choice } from './search.ts'
 
-/** Raise this when the same options give other videos than before. */
+/** Raise this when the same options give other videos than before. For HDR colors, there is `HDR_VERSION`. */
 const VERSION = 1
 
 /** The files that this plugin can read. */
@@ -58,6 +68,8 @@ const LARGEST = 2 ** 31 - 1
 export const WORTH_IT = 0.85
 /** A second file for the same video has to be at least this much smaller. */
 const SMALLER = 0.9
+/** Safari says that it plays smaller AV1 files too. Then its decoder fails, and it tries no other file. */
+const SMALLEST_AV1 = 64
 /** A small version needs this much more pixels in the width of the large one. */
 const MUCH_WIDER = 1.4
 /** The longer side of a poster. It is only there until the video plays. */
@@ -116,6 +128,13 @@ export interface Context {
   squeeze(file: string): Promise<string | undefined>
   /** All files that an element needs, best first. Without any, the original stays. */
   versions(file: string, usage: Usage): Promise<Version[] | undefined>
+  /**
+   * A video of a GIF for `vite dev`, which takes a second and not a minute. Its quality is not
+   * measured.
+   */
+  draft(file: string): Promise<string | undefined>
+  /** Why a GIF did not become a video. This is only known after one of the methods above. */
+  whyGif(file: string): string | undefined
   /** What else an element needs. Nothing without ffmpeg. */
   details(file: string, withPoster: boolean): Promise<Details | undefined>
   /** A file for `public/`, where the name has to stay the same. */
@@ -162,12 +181,27 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
     return known
   }
 
-  const ffmpegFor = async (file: string, encoder?: string): Promise<Ffmpeg | undefined> => {
+  /** Why GIFs cannot become videos. No browser plays them in a `<video>`, so people have to know. */
+  const gifs = new Map<string, string>()
+  const keep = (file: string, reason: string): void => {
+    report.skipped(report.relative(file), '', reason)
+    if (GIF_FILE.test(file)) gifs.set(file, reason)
+  }
+
+  const ffmpegFor = async (file: string, look?: Look, encoder?: string): Promise<Ffmpeg | undefined> => {
     const ffmpeg = await findFfmpeg({ root, chosen: options.ffmpeg })
-    if (!ffmpeg) report.needsFfmpeg(file)
-    else if (encoder && !ffmpeg.encoders.has(encoder)) {
+    const reason = ffmpeg && look && cannotPaint(look, ffmpeg)
+    if (reason) {
+      keep(file, reason)
+      return undefined
+    }
+    if (!ffmpeg) {
+      if (GIF_FILE.test(file)) keep(file, `ffmpeg is missing. Install it with: ${ffmpegHint()}`)
+      else report.needsFfmpeg(file)
+    } else if (encoder && !ffmpeg.encoders.has(encoder)) {
       const name = encoder === FORMATS.av1.encoder ? 'AV1' : 'H.264'
       report.warn(`${ffmpeg.file} ${ffmpeg.version} has no ${encoder}, so there are no new ${name} files.`)
+      if (GIF_FILE.test(file) && encoder === FORMATS[common].encoder) keep(file, `ffmpeg has no ${encoder}`)
       return undefined
     }
     return ffmpeg
@@ -191,7 +225,7 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
   }
 
   const about = (file: string): Promise<Analysis | undefined> =>
-    remember(file, 'about', [], async () => {
+    remember(file, 'about', GIF_FILE.test(file) ? [GIF_VERSION] : [], async () => {
       const ffmpeg = await ffmpegFor(file)
       return ffmpeg && (() => analyze(ffmpeg, file))
     })
@@ -205,7 +239,7 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
   ): Promise<Choice | undefined> =>
     // Another element can use the same video without its sound. The pictures are the same.
     remember(file, 'quality', [{ ...job, sound: undefined }, goal, start], async () => {
-      const ffmpeg = await ffmpegFor(file, FORMATS[job.format].encoder)
+      const ffmpeg = await ffmpegFor(file, job.look, FORMATS[job.format].encoder)
       return (
         ffmpeg &&
         (() => {
@@ -228,32 +262,40 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
     format: VideoFormat,
     unheard: boolean,
     maxWidth: number | undefined,
+    /** Somebody waits for it in `vite dev`. */
+    isDraft = false,
   ): Promise<Result | undefined> => {
     const settings = settingsFor(file)
     const analysis = await about(file)
     if (!analysis) return undefined
     const reason = reasonToKeep(analysis)
     if (reason) {
-      report.skipped(report.relative(file), '', reason)
+      keep(file, reason)
       return undefined
     }
     const { maxSize, quality, sound } = settings
     const look = lookOf(analysis, maxSize, maxWidth)
+    if (format === 'av1' && common !== 'av1' && Math.min(look.width, look.height) < SMALLEST_AV1) {
+      return undefined
+    }
     // Somebody has already done the work. It would only lose quality.
-    if (format === 'av1' && analysis.codec === 'av1' && look.width >= analysis.width) return undefined
-    const plan = (size: Look): EncodeJob =>
-      planJob(analysis, size, format, { effort: options.effort, sound }, unheard)
+    const isDone = format === 'av1' && analysis.codec === 'av1' && !analysis.hdr
+    if (isDone && look.width >= analysis.width) return undefined
+    const effort = isDraft ? 'fast' : options.effort
+    const plan = (size: Look): EncodeJob => planJob(analysis, size, format, { effort, sound }, unheard)
     const job = plan(look)
     const { seconds } = analysis
     // The large version is a good start for the small one.
     const large = maxWidth && (await choose(file, plan(lookOf(analysis, maxSize)), seconds, quality))
-    const choice = await choose(file, job, seconds, quality, large ? large.crf : undefined)
+    const choice = isDraft
+      ? { crf: FORMATS[format].usual, score: undefined }
+      : await choose(file, job, seconds, quality, large ? large.crf : undefined)
     if (!choice) return undefined
     const key = digest(await hash(file), fingerprint([VERSION, job, choice.crf]))
     const name = `${safeStem(file, 'video')}${maxWidth ? '-small' : ''}.mp4`
     let variant = await cache.find(key, name)
     if (!variant) {
-      const ffmpeg = await ffmpegFor(file, FORMATS[format].encoder)
+      const ffmpeg = await ffmpegFor(file, look, FORMATS[format].encoder)
       if (!ffmpeg) return undefined
       variant = await cache.store(key, name, () =>
         encode(ffmpeg, file, job, choice.crf, (done) =>
@@ -271,6 +313,7 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
         height: look.height,
         choice,
         lostSound: analysis.sound !== undefined && job.sound === false,
+        wasHdr: analysis.hdr,
       },
     })
   }
@@ -299,6 +342,7 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
       result = work().catch((error: unknown) => {
         const reason = error instanceof Error ? error.message : String(error)
         const message = `Cannot change the video ${report.relative(file)}: ${reason}.`
+        if (GIF_FILE.test(file)) gifs.set(file, reason)
         if (options.onError === 'fail') {
           throw Object.assign(new Error(message, { cause: error }), { id: file, plugin: NAME })
         }
@@ -323,6 +367,8 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
     const analysis = (await about(file))!
     const { maxSize, sound } = settingsFor(file)
     const hasToChange =
+      // The original has other colors on each screen, and is too dark or too pale on many of them.
+      analysis.hdr ||
       (sound === false && analysis.sound !== undefined) ||
       (maxSize !== false && Math.max(analysis.width, analysis.height) > maxSize) ||
       !(playsEverywhere(analysis, file) || (av1Everywhere && analysis.codec === 'av1'))
@@ -361,18 +407,21 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
       const smallWidth = canBeSmall && small && wide && wide >= small.width * MUCH_WIDER && small.width
 
       const type = MIME[path.extname(file).slice(1).toLowerCase()]
-      const original = { file: undefined, bytes: size, type, entry: undefined }
+      // A new file with normal colors is better than an HDR original, also when it is larger.
+      const original = { file: undefined, bytes: analysis?.hdr ? Infinity : size, type, entry: undefined }
       const [forEveryone, ...first] = await Promise.all([
         forAll(file, unheard),
         ...better.map((format) => make(file, format, unheard)),
       ])
+      // The original of a GIF would show nothing.
+      if (GIF_FILE.test(file) && !forEveryone) return undefined
       const fallback = forEveryone ?? original
       // A format that only some browsers play has to be smaller than the one for all.
       const large = [
         ...first.filter((result) => result && result.bytes < fallback.bytes * SMALLER),
         fallback,
       ].filter((result) => result !== undefined)
-      if (analysis?.codec === 'av1' && forEveryone && size < forEveryone.bytes) {
+      if (analysis?.codec === 'av1' && !analysis.hdr && forEveryone && size < forEveryone.bytes) {
         const own = await clean(file)
         const isMp4 = MP4_FILE.test(file) && size <= LARGEST
         const av1 = isMp4 ? typeOf(await readFile(file)) : `${type}; codecs="av01.0.08M.08"`
@@ -406,13 +455,19 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
       const hasCommon = tiny.some(({ entry }) => entry.video!.format === common)
       return hasCommon ? list : [...list, versionOf(fallback)]
     },
+    async draft(file) {
+      if (isOwn(file)) return undefined
+      return (await once(file, 'draft', () => encoded(file, common, true, undefined, true)))?.file
+    },
+    whyGif: (file) => gifs.get(file),
     async details(file, withPoster) {
       if (isOwn(file)) return undefined
       const analysis = await once(file, 'about', () => about(file))
       if (!analysis) return undefined
       const { width, height } = lookOf(analysis, settingsFor(file).maxSize)
-      // Browsers turn HDR colors into normal ones in their own way.
-      if (!withPoster || analysis.transparent || analysis.hdr) return { width, height, poster: undefined }
+      if (!withPoster || analysis.transparent || strangeColors(analysis)) {
+        return { width, height, poster: undefined }
+      }
       const poster = await once(file, 'poster', async () => {
         const look = lookOf(analysis, Math.min(POSTER_SIZE, settingsFor(file).maxSize || POSTER_SIZE))
         const key = digest(
@@ -421,7 +476,7 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
         )
         const name = `${safeStem(file, 'video')}.${posterFormat}`
         const known = await cache.find(key, name)
-        const ffmpeg = known ?? (await ffmpegFor(file))
+        const ffmpeg = known ?? (await ffmpegFor(file, look))
         if (!ffmpeg) return undefined
         const variant =
           known ??
@@ -444,3 +499,27 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
     inlines: (file) => isInlined(config, file),
   }
 }
+
+/**
+ * In `vite dev`, only GIFs in elements change, because no browser plays them. They get one quick
+ * file, and nothing else about the element is different.
+ */
+export const forDev = (context: Context): Context => ({
+  ...context,
+  options: { ...context.options, poster: false, dimensions: false },
+  squeeze: (file) => context.draft(file),
+  async versions(file) {
+    const draft = await context.draft(file)
+    return draft === undefined ? undefined : [{ file: draft, type: undefined }]
+  },
+})
+
+/** The script of a library contains its files, so a GIF becomes one video, and gets no poster. */
+export const forLibrary = (context: Context): Context => ({
+  ...context,
+  options: { ...context.options, poster: false },
+  async versions(file) {
+    const video = await context.squeeze(file)
+    return video === undefined ? undefined : [{ file: video, type: undefined }]
+  },
+})

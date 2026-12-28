@@ -44,12 +44,14 @@ Without ffmpeg, the build still works. Videos then stay as they are, and MP4 fil
 - **AV1 and H.264.** `<video src="intro.mp4">` gets AV1, and H.264 for devices that cannot play it. This works in HTML, React, Vue and Svelte.
 - **Looks first.** The plugin tries several qualities, measures the difference with VMAF, and takes the smallest file that looks like the original.
 - **Small screens.** Phones get a version with fewer pixels.
+- **Normal colors.** HDR videos, such as those from iPhones, look right on all screens.
+- **GIF files.** `<video src="demo.gif">` gets real videos, which are often less than a tenth of the size.
 - **Posters.** Videos show their first picture while they load. Missing `width` and `height` are added, so the page does not move.
 - **No sound that nobody hears.** Videos in the background of a page lose their sound track.
 - **Starts fast.** MP4 files get their index at the front, so browsers can play them while they load.
 - **Loses nothing twice.** An MP4 file is only replaced when the new one is much smaller.
 
-`vite dev` uses the original files.
+`vite dev` uses the original files. Only GIF files in a `<video>` become quick videos there, because no browser plays them.
 
 ## Results
 
@@ -66,6 +68,24 @@ Four videos of 2 to 4 seconds, with the default options:
 The first build took 49 seconds on a computer with 10 processor cores, and the second one 0.1 seconds.
 
 To see the difference, run `node playground/compare.mjs your-video.mp4` in this repository. It writes a page with the original on one side and the new video on the other.
+
+## GIF files
+
+Write a `<video>` instead of an `<img>`, and the GIF becomes a video:
+
+```html
+<video src="./demo.gif" autoplay loop muted playsinline></video>
+```
+
+Three examples, with the default options:
+
+| GIF                                    | Original | Animated WebP | AV1    | H.264  |
+| -------------------------------------- | -------- | ------------- | ------ | ------ |
+| Film clip, 480x270, 4 seconds          | 3.22 MB  | 1.30 MB       | 134 kB | 232 kB |
+| Screen recording, 792x416, 8 seconds   | 712 kB   | 220 kB        | 54 kB  | 82 kB  |
+| Simple animation, 480x360, 2.4 seconds | 224 kB   | 163 kB        | 28 kB  | 31 kB  |
+
+The animated WebP is what [`squeezeImages()`](https://github.com/squeezekit/vite-plugin-squeeze-images) creates for an `<img>`. It is the right way for transparent GIFs, which [cannot become videos](docs/how-it-works.md#gif-files).
 
 ## Settings for some videos
 
@@ -102,9 +122,7 @@ There is also an [llms.txt](llms.txt) with a short summary and links to all docu
 Ideas for the next versions. They have no dates yet, and the order can change. If you need one of them, or something else, please [open an issue](https://github.com/squeezekit/vite-plugin-squeeze-video/issues).
 
 - **Long videos.** Create several qualities with HLS, so that a browser can change between them while it plays.
-- **GIF files as videos.** Today, [`squeezeImages()`](https://github.com/squeezekit/vite-plugin-squeeze-images) turns animated GIFs into animated WebP files.
 - **Transparent videos.** Create one file for Safari and one for other browsers.
-- **HDR videos**, such as those from iPhones. Turn them into videos with normal colors.
 
 ## Contributing
 

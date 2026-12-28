@@ -1,13 +1,13 @@
 # How it works
 
-1. **Find videos.** The plugin sees `mp4`, `m4v`, `mov`, `webm`, `mkv`, `avi` and `ogv` files in `<video>` elements, in imports, in `import.meta.glob`, in `new URL('./intro.mp4', import.meta.url)` and in `public/`.
+1. **Find videos.** The plugin sees `mp4`, `m4v`, `mov`, `webm`, `mkv`, `avi` and `ogv` files in `<video>` elements, in imports, in `import.meta.glob`, in `new URL('./intro.mp4', import.meta.url)` and in `public/`. It sees `gif` files only in `<video>` elements.
 2. **Look.** ffmpeg reads the size, the colors and the sound of each video.
 3. **Choose the quality.** Some parts of the video are encoded and compared with the original, until the smallest file with the right score is found.
 4. **Encode.** ffmpeg writes AV1 and H.264, for large and for small screens.
 5. **Compare.** A new file that replaces the original has to be at least 15% smaller, because the video loses a little every time. An AV1 file is only used when it is at least 10% smaller than the H.264 file.
 6. **Write.** The results go to a cache.
 
-Nothing changes in `vite dev`.
+In `vite dev`, only [GIF files](#gif-files) in `<video>` elements change.
 
 ## Keep the cache
 
@@ -70,25 +70,70 @@ A script can still find the element in another way, for example with `document.q
 
 AAC with up to 200 kbit/s is copied without a change. Everything else becomes AAC.
 
+## GIF files
+
+A GIF in a `<video>` becomes AV1 and H.264, with a poster and a size like all other videos:
+
+```html
+<video src="./demo.gif" autoplay loop muted playsinline></video>
+```
+
+This also works with a `<source>`, and in React, Vue and Svelte with an imported GIF. The plugin does not add attributes such as `loop`:
+
+- `autoplay` and `muted` start the video. `playsinline` is for iPhones, which would open it on the full screen.
+- `loop` repeats it. The video contains one round, and the plugin does not read how often the GIF repeats.
+- A `<video>` has no `alt`. Describe it with `aria-label`.
+
+You decide with the element. A GIF in an `<img>` stays the task of [`squeezeImages()`](https://github.com/squeezekit/vite-plugin-squeeze-images), and the two plugins work together. An import alone also stays a GIF, because most scripts show it in an `<img>`. So write the `<video>` and the import into the same file. A component that gets the URL from somewhere else, such as `<Player src={demo}>`, would show nothing. The same is true when code chooses between GIFs, so write one element for each.
+
+**Speed.** Each picture stays as long as browsers show it in the GIF. They use 0.1 seconds for pictures that say 0 or 0.01 seconds.
+
+**Quality.** The new files look like the GIF, but its fine dots get softer. If you still have the recording that the GIF was made from, use that. It looks better, and it can be smaller: the AV1 file of a film clip had 96 kB instead of 134 kB.
+
+**No browser plays a GIF in a `<video>`.** That is why the original is never in the list of files, and why a video is also created when it is not much smaller. In `vite dev`, the plugin creates one quick video, which takes about a second for each GIF. Its quality is not measured, so look at a build before you judge it.
+
+**Some GIFs cannot become a video.** Then the element shows the GIF as its poster, also with [`poster: false`](options.md#poster). Chrome, Edge and Safari move it there as in an `<img>`, so your page still works. A warning says why it happened:
+
+| GIF                          | What to do                                               |
+| ---------------------------- | -------------------------------------------------------- |
+| Transparent in some pictures | Use `<img>`. Videos for all browsers are not transparent |
+| With only one picture        | Use `<img>`                                              |
+| No ffmpeg, or no `libx264`   | Install it, also for `vite dev`                          |
+
+A `<video>` that already has a poster keeps it, and only shows that. In a library, the script contains one H.264 file as text, as Vite does it with all files.
+
+## HDR videos
+
+iPhones and other phones record in HDR by default. These videos have light that is brighter than white, and colors that most screens do not have. Each browser changes them in its own way, and they often look too dark or too pale. The plugin turns them into videos with normal colors, which look the same everywhere.
+
+- Dark and normal parts keep their light. White paper gets 90% of the brightest signal, and the rest is for the sun, lamps and reflections.
+- Gray stays gray, and skin keeps its color.
+- Colors that normal screens do not have get weaker until they fit. Very bright light also gets a little whiter.
+
+This works for HLG, for PQ (also called HDR10), and for Dolby Vision from phones, which contains one of the two. The poster gets the same colors.
+
+**The original is not in the list of files.** Browsers would also choose it on normal screens. The new files replace it even when they are larger, because their colors are right on more screens. People with an HDR screen see a normal video. To keep the HDR of a video, use [`exclude`](options.md#exclude).
+
+Videos in `public/` only change with [`public: 'encode'`](options.md#public).
+
 ## Videos that stay as they are
 
 | Video                                 | Why                                                                      |
 | ------------------------------------- | ------------------------------------------------------------------------ |
 | Transparent                           | H.264 cannot be transparent, and Safari needs another format than Chrome |
-| HDR, which iPhones record by default  | The colors would look wrong on other screens                             |
+| Dolby Vision without a normal picture | Only special players know its colors. Streaming services use it          |
+| HDR with unusual colors               | ffmpeg cannot read them correctly                                        |
 | Interlaced                            | Old recordings for TV need other steps first                             |
 | Under 4 kB                            | Vite puts them into the page or script                                   |
 | With a query, such as `intro.mp4?x=1` | Another plugin may handle it                                             |
 
-To use an HDR video from an iPhone, export it without HDR first, for example with a video editor.
-
-The report says why a video stayed. MP4 files that stay still get their index at the front.
+The report says why a video stayed. For GIF files, there is [another list](#gif-files). MP4 files that stay still get their index at the front.
 
 ## Without ffmpeg
 
-The build never fails because ffmpeg is missing. It prints one warning with the command to install it. MP4 files still get their index at the front, but no poster and no size.
+The build never fails because ffmpeg is missing. It prints one warning with the command to install it. MP4 files still get their index at the front, but no poster and no size. [GIF files](#gif-files) are shown as posters.
 
-Use ffmpeg 8 or later. Some builds of it lack a part. Without `libx264`, your own file is the one for devices that cannot play AV1. Without `libsvtav1`, there is only H.264. Without `libvmaf`, the plugin cannot measure and uses a careful quality, so files are a little larger. This is the case with the ffmpeg of Ubuntu.
+Use ffmpeg 8 or later. Some builds of it lack a part. Without `libx264`, your own file is the one for devices that cannot play AV1. Without `libsvtav1`, there is only H.264. Without `libvmaf`, the plugin cannot measure and uses a careful quality, so files are a little larger. This is the case with the ffmpeg of Ubuntu. Without the filter `lut3d`, HDR videos stay as they are.
 
 ## What to know
 

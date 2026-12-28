@@ -19,21 +19,23 @@ Run `npm run check` and `npm test` before you say that something is done. After 
 
 ## Code
 
-| File             | Task                                                                          |
-| ---------------- | ----------------------------------------------------------------------------- |
-| `src/index.ts`   | Entry. Returns three Vite plugins: scripts and HTML, components, and output   |
-| `src/tools.ts`   | What the `squeezekit` command uses from this package                          |
-| `src/options.ts` | Option types with their editor documentation, defaults and checks             |
-| `src/context.ts` | What the steps share in one build, the cache, and when an original stays      |
-| `src/analyze.ts` | Reads what ffmpeg says about a video                                          |
-| `src/plan.ts`    | Decides on the size, the sound and the whole pictures of a new file           |
-| `src/search.ts`  | Finds the strongest compression that looks like the original                  |
-| `src/encode.ts`  | The settings of ffmpeg                                                        |
-| `src/mp4.ts`     | Moves the index of MP4 files, removes notes, repairs AV1, and reads the codec |
-| `src/poster.ts`  | The first picture as an image                                                 |
-| `src/markup.ts`  | Changes `<video>` elements, the same for all file types                       |
-| `src/report.ts`  | What is printed during and after a build                                      |
-| `playground/`    | Plays built videos and compares them with the originals                       |
+| File             | Task                                                                           |
+| ---------------- | ------------------------------------------------------------------------------ |
+| `src/index.ts`   | Entry. Returns four Vite plugins: scripts, components, output, and GIFs in dev |
+| `src/tools.ts`   | What the `squeezekit` command uses from this package                           |
+| `src/options.ts` | Option types with their editor documentation, defaults and checks              |
+| `src/context.ts` | What the steps share in one build, the cache, and when an original stays       |
+| `src/analyze.ts` | Reads what ffmpeg says about a video                                           |
+| `src/plan.ts`    | Decides on the size, the sound and the whole pictures of a new file            |
+| `src/hdr.ts`     | Creates the table that turns HDR colors into normal ones                       |
+| `src/gif.ts`     | Reads the times of a GIF, and whether the page is visible through it           |
+| `src/search.ts`  | Finds the strongest compression that looks like the original                   |
+| `src/encode.ts`  | The settings of ffmpeg                                                         |
+| `src/mp4.ts`     | Moves the index of MP4 files, removes notes, repairs AV1, and reads the codec  |
+| `src/poster.ts`  | The first picture as an image                                                  |
+| `src/markup.ts`  | Changes `<video>` elements, the same for all file types                        |
+| `src/report.ts`  | What is printed during and after a build                                       |
+| `playground/`    | Plays built videos and compares them with the originals                        |
 
 `@squeezekit/core` finds elements in HTML, JSX, Vue and Svelte, it finds ffmpeg, and it encodes images.
 
@@ -52,12 +54,25 @@ Run `npm run check` and `npm test` before you say that something is done. After 
 
 - ffmpeg writes a wrong `sdtp` list into AV1 files. Safari and QuickTime then stop at one picture after a jump, and Chrome does not. `repairAv1` in `src/mp4.ts` removes it. Without a look at the pictures in Safari, nobody would notice.
 - Safari only plays AV1 with a chip for it, so it says yes on one device and no on another. `AV1` in `src/context.ts` does not contain it.
+- The AV1 decoder of Apple fails when a side has less than 64 pixels, although Safari says that it plays the file. It then tries no other source. `SMALLEST_AV1` in `src/context.ts` leaves such files out.
 - Old browsers ignore `media` on videos and take the first file they can play. The large files have to come first.
 - VMAF likes smooth pictures. It says that everything is fine when skin loses its texture. `careful` in `src/encode.ts` is the limit, chosen by eye. Look at enlarged faces before you change it.
 - VMAF compares pictures by their time. Rounding makes it compare the wrong ones at 29.97 pictures per second, so `NUMBERED` gives each one a number.
 - H.264 files depend on the number of threads, so it is always 8. AV1 files do not.
 - The VP9 decoder of ffmpeg ignores `-skip_frame nokey`. `src/analyze.ts` counts whole pictures with a filter for packets.
 - Browsers guess the colors of an H.264 video from its size when the file does not say them. Chrome and Firefox take SD below 720 rows, and Apple's decoder only below about 480. AV1 files get no guess. So `plan.ts` writes the colors into AV1 files and into smaller versions, but not into H.264 files of the same size.
+- The filters for HDR in ffmpeg are different in each build, and many builds have none. `src/hdr.ts` creates a table for `lut3d` instead, so the colors are the same everywhere. Raise `HDR_VERSION` when it changes, and not `VERSION`, which would encode all other videos again.
+- Gray only stays gray because `lut3d` reads the table with `tetrahedral`. Look at skin, a sunset and strong colors when you change the table, and compare HLG with PQ.
+- No browser plays a GIF in a `<video>`, also not Safari. The original can never be in a list, and an element that keeps its GIF needs it as the poster and a warning. Browsers move GIFs in posters.
+- ffmpeg says that a GIF is not transparent when a picture does not cover everything, or when an earlier one was cleared. Browsers show the page there. `src/gif.ts` finds this out without ffmpeg.
+- ffmpeg 9.1 ignores its options for short times in GIFs (`-min_delay` and `-default_delay`). `withBrowserTimes` writes the right times into a copy instead.
+- The last picture of a GIF often stays longer. SVT-AV1 forgets how long, so `setts` writes it into the file. H.264 with pictures out of order (B-frames) gets a wrong end when the times are different, so `inOrder` in `src/encode.ts` turns them off. Look at the length of one round in a browser when you change something there.
+- No filter for the dots of a GIF. We tried `nlmeans`, `bilateral` and others. With the same distance to the original recording, the files were not smaller, and soft patterns such as those of hills were gone.
+- Videos of GIFs say that their colors are sRGB and not BT.709. Safari shows gray too light otherwise.
+- Raise `GIF_VERSION` when a GIF gives another file, and not `VERSION`.
+- VMAF crashes when a side has 16 pixels or less, so `chooseQuality` does not measure such videos.
+- Encoders write down how bright an HDR original is, also when the colors are normal ones. `sidedata=mode=delete` removes this.
+- Old files in the cache know nothing new about a video. `about.json` has the same key as before, so a new field of `Analysis` can be missing.
 - ffmpeg needs a real file for MP4, because it goes back to the start to write the index.
 - The key of the cache has no version of ffmpeg on purpose. Raise `VERSION` in `src/context.ts` when the same options give other files. Also delete the cache of the playground, or you look at old files.
 - Names such as `Lavf` or `Lavc` in a file change with every version of ffmpeg. `PLAIN` in `src/encode.ts` removes them.

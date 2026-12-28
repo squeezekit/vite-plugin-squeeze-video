@@ -1,10 +1,10 @@
-import { readFile, writeFile } from 'node:fs/promises'
+import { chmod, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import sharp from 'sharp'
 import { beforeAll, describe, expect, it } from 'vite-plus/test'
 import type { VideoOptions } from '../src/index.ts'
 import { fixture, page, type Output } from './helpers.ts'
-import { SILENCE, TONE, about, frames, video } from './videos.ts'
+import { SILENCE, TONE, about, frames, hdrVideo, video, type Color } from './videos.ts'
 
 /** Soft colors, which are much smaller in AV1. */
 const SOFT = 'gradients=speed=0.05:seed=3:n=6:type=spiral'
@@ -84,6 +84,29 @@ describe('scripts', () => {
     expect(media(output)).toEqual(['a.mp4', 'b.mp4'])
     expect(await output.read(/a-.*mp4$/)).toEqual(small)
     expect(messages.join()).toContain('skipped a.mp4: a new H.264 file would not be much smaller')
+  })
+
+  it('can be tiny', async () => {
+    // VMAF crashes for them, so nothing is measured.
+    const tiny = await video({ width: 16, height: 16, extra: ['-c:v', 'libx264', '-crf', '0'] })
+    const script = `import a from './a.mp4'\nconsole.log(a)`
+    const { build } = await fixture(
+      { 'index.html': page(), 'main.js': script, 'a.mp4': tiny },
+      { ...FAST, formats: ['av1'] },
+    )
+    const output = await build({ build: { assetsInlineLimit: 0 } })
+    expect(await about(await output.read(/mp4$/))).toMatchObject({ codec: 'av1', width: 16, height: 16 })
+  })
+
+  it('get no AV1 for Safari when a side is shorter than its decoder needs', async () => {
+    const files = { 'main.js': '', 'a.mp4': await video({ picture: SOFT, width: 320, height: 62 }) }
+    const body = '<video src="./a.mp4"></video>'
+    const { build } = await fixture({ ...files, 'index.html': html(body) }, { ...FAST, poster: false })
+    const all = await build({ build: { assetsInlineLimit: 0 } })
+    expect(tidy(await all.text('index.html'))).toBe('<video width="320" height="62" src="a.mp4"></video>')
+    expect((await about(await all.read(/mp4$/))).codec).toBe('h264')
+    const modern = await build({ build: { assetsInlineLimit: 0, ...MODERN.build } })
+    expect((await about(await modern.read(/mp4$/))).codec).toBe('av1')
   })
 
   it('get the settings for their videos', async () => {
@@ -298,6 +321,67 @@ describe('videos that stay', () => {
     // It only lost the wrong list that stops Safari.
     expect(same!.length).toBeLessThanOrEqual(av1.length)
     expect(await frames(same!)).toEqual(await frames(av1))
+  })
+})
+
+describe('HDR videos', () => {
+  const glow = (x: number, y: number): Color => [x, (x + y) / 2, y]
+  const files = {
+    'index.html': html('<video src="a.mp4"></video>'),
+    'main.js': `import b from './b.mp4'\nconsole.log(b)`,
+  }
+  const options = { build: { assetsInlineLimit: 0 } }
+  /** Every browser plays this one, and a new file is not smaller. */
+  const tiny = { pixels: 'yuv420p', codec: ['-c:v', 'libx264', '-crf', '45', '-preset', 'veryslow'] }
+
+  it('are replaced by ones with normal colors, also when these are larger', async () => {
+    const [a, b] = await Promise.all([hdrVideo('hlg', glow, tiny), hdrVideo('pq', glow, tiny)])
+    const { build, messages } = await fixture(
+      { ...files, 'a.mp4': a, 'b.mp4': b },
+      { ...FAST, report: 'verbose' },
+    )
+    const output = await build(options)
+    expect(tidy(await output.text('index.html'))).toMatch(/^<video poster="a\.webp" width="320" height="180"/)
+    const contents = await Promise.all(
+      output.files.filter((name) => name.endsWith('mp4')).map((name) => output.read(name)),
+    )
+    expect(contents.some((content) => content.length > a.length)).toBe(true)
+    // No original is left, because browsers would also take it on normal screens.
+    for (const content of contents) expect((await about(content)).colors).toBe('tv bt709 bt709 bt709')
+    expect(messages.join('\n')).toMatch(/a\.mp4 {2}.*, normal colors instead of HDR/)
+  })
+
+  it('are replaced when they are AV1', async () => {
+    const codec = ['-c:v', 'libsvtav1', '-preset', '10', '-crf', '60']
+    const { build } = await fixture(
+      { ...files, 'main.js': '', 'a.mp4': await hdrVideo('hlg', glow, { codec }) },
+      FAST,
+    )
+    for (const target of [{}, MODERN.build]) {
+      const { files: names, read } = await build({ build: { ...options.build, ...target } })
+      const contents = await Promise.all(names.filter((name) => name.endsWith('mp4')).map(read))
+      const facts = await Promise.all(contents.map((content) => about(content)))
+      for (const { colors } of facts) expect(colors).toBe('tv bt709 bt709 bt709')
+      expect(facts.map(({ codec: name }) => name)).toContain(target === MODERN.build ? 'av1' : 'h264')
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('stay when ffmpeg has no filter for them', async () => {
+    const a = await hdrVideo('hlg', glow, tiny)
+    const { build, messages, root } = await fixture(
+      {
+        ...files,
+        'main.js': '',
+        'a.mp4': a,
+        ffmpeg: `#!/bin/sh\ncase "$*" in *-filters*) ffmpeg "$@" | grep -v ' lut3d ';; *) exec ffmpeg "$@";; esac\n`,
+      },
+      { ...FAST, ffmpeg: './ffmpeg', report: 'verbose' },
+    )
+    await chmod(path.join(root, 'ffmpeg'), 0o755)
+    const output = await build(options)
+    expect(tidy(await output.text('index.html'))).toBe('<video width="320" height="180" src="a.mp4"></video>')
+    expect(await frames(await output.read(/mp4$/))).toEqual(await frames(a))
+    expect(messages.join('\n')).toMatch(/skipped a\.mp4: it has HDR colors, and .* has no filter "lut3d"/)
   })
 })
 

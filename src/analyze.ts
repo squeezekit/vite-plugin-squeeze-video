@@ -1,4 +1,9 @@
+import { readFile } from 'node:fs/promises'
 import type { Ffmpeg } from '@squeezekit/core/ffmpeg'
+import { picturesOf, readGif, type Pictures } from './gif.ts'
+import { signalOf } from './hdr.ts'
+
+export const GIF_FILE: RegExp = /\.gif$/i
 
 export interface Sound {
   codec: string
@@ -25,9 +30,13 @@ export interface Analysis {
   interlaced: boolean
   /** Brighter than normal screens can show. */
   hdr: boolean
+  /** Dolby Vision in its own colors, which no other player understands. Missing for all other videos. */
+  dolbyOnly?: true
   /** How many pictures there are for each one that is stored as a whole. */
   keyEvery: number
   sound: Sound | undefined
+  /** The pictures of a GIF. Missing for all other videos. */
+  gif?: Pictures
 }
 
 /** Sounds below this volume in decibels are silence. */
@@ -40,6 +49,15 @@ const numberIn = (text: string, pattern: RegExp): number | undefined => {
 
 const countOf = (progress: string): number =>
   Number([...progress.matchAll(/^frame=\s*(\d+)/gm)].at(-1)?.[1] ?? 0)
+
+/**
+ * Most files with Dolby Vision, such as those from iPhones, contain a picture for other players too.
+ * Profile 5 does not, and newer ones say so with a zero.
+ */
+function isDolbyOnly(details: string): boolean {
+  const found = /DOVI configuration record: .*?profile: (\d+).*?compatibility id: (\d+)/.exec(details)
+  return found !== null && (found[1] === '5' || (Number(found[1]) >= 8 && found[2] === '0'))
+}
 
 /** Reads what a video is. There are only messages for people, because not every ffmpeg has ffprobe. */
 export function parseAbout(text: string): Omit<Analysis, 'keyEvery'> | undefined {
@@ -71,7 +89,8 @@ export function parseAbout(text: string): Omit<Analysis, 'keyEvery'> | undefined
     transparent:
       /^(?:yuva|gbrap|rgba|bgra|argb|abgr|ya\d|pal8)/.test(pixels) || /alpha_mode\s*: 1/i.test(details),
     interlaced: /\b(?:top|bottom) (?:first|coded)/.test(extra),
-    hdr: colors.some((name) => name === 'smpte2084' || name === 'arib-std-b67'),
+    hdr: signalOf(colors) !== undefined,
+    ...(isDolbyOnly(details) && { dolbyOnly: true }),
     sound: heard
       ? {
           codec: heard[1]!,
@@ -89,8 +108,48 @@ export function parseAbout(text: string): Omit<Analysis, 'keyEvery'> | undefined
   }
 }
 
+/**
+ * Looks at a GIF. Many have transparent pixels only because they store what changes between two
+ * pictures. That is why the finished pictures decide whether it is transparent.
+ */
+async function analyzeGif(ffmpeg: Ffmpeg, file: string): Promise<Analysis> {
+  const gif = readGif(await readFile(file))
+  const { width, height, times, open } = gif
+  const pictures = picturesOf(gif)
+  const { count } = pictures
+  const seconds = times.reduce((sum, time) => sum + time, 0) / 100
+  let transparent = open
+  if (count > 1 && !open) {
+    let output = ''
+    const lowest = 'alphaextract,signalstats,metadata=mode=print:key=lavfi.signalstats.YMIN:file=-'
+    const args = ['-loglevel', 'error', '-i', `file:${file}`, '-map', '0:V:0', '-vf', lowest]
+    await ffmpeg.run([...args, '-fps_mode', 'passthrough', '-f', 'null', '-'], (chunk) => {
+      output += chunk.toString()
+    })
+    const values = [...output.matchAll(/YMIN=(\d+)/g)].map(([, value]) => Number(value))
+    if (values.length !== count) throw new Error(`ffmpeg can only read ${values.length} of ${count} pictures`)
+    transparent = values.some((value) => value < 255)
+  }
+  return {
+    codec: 'gif',
+    width,
+    height,
+    rate: count / seconds,
+    seconds,
+    pixels: 'bgra',
+    colors: [],
+    transparent,
+    interlaced: false,
+    hdr: false,
+    keyEvery: count,
+    sound: undefined,
+    gif: pictures,
+  }
+}
+
 /** Looks at a video: its size, its colors, and what the sound is like. */
 export async function analyze(ffmpeg: Ffmpeg, file: string): Promise<Analysis> {
+  if (GIF_FILE.test(file)) return analyzeGif(ffmpeg, file)
   const input = ['-i', `file:${file}`]
   /** Counts pictures without decoding them. */
   const count = async (...only: string[]): Promise<number> => {

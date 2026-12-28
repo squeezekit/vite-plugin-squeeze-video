@@ -11,8 +11,10 @@ Important details:
 - It adds `width` and `height`, so videos whose width is set in CSS also need `height: auto`.
 - An element gets several `<source>` elements, so scripts have to read `video.currentSrc` and not `video.src`.
 - Videos with `autoplay` and `muted` lose their sound track when no script can reach the element.
-- HDR, transparent and interlaced videos stay as they are. The report says why.
-- `vite dev` uses the original files.
+- HDR videos, such as those from iPhones, get normal colors, and the HDR original is not offered anymore. Use `exclude` to keep one.
+- A GIF in `<video src="./demo.gif" autoplay loop muted playsinline>` becomes AV1 and H.264, often less than a tenth of the size. A GIF in an `<img>` or in an import alone does not change. A transparent GIF cannot become a video, so use `<img>` for it.
+- Transparent and interlaced videos stay as they are. The report says why.
+- `vite dev` uses the original files, except for GIF files in `<video>`, which become quick videos.
 - Settings go into the plugin options or `SQUEEZEKIT_VIDEO_*` environment variables. There are no command line flags.
 - The license is BUSL-1.1, not an open source license. The plugin is free for people and companies with up to US $500,000 a year and up to 50 people. Larger companies need a [license](https://github.com/squeezekit/vite-plugin-squeeze-images/blob/main/docs/license.md), from US $49 a month. A bundle covers all SqueezeKit packages, from US $99 a month.
 

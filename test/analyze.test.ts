@@ -60,18 +60,15 @@ describe('analyze', () => {
   })
 
   it('knows videos that have to stay', async () => {
-    const colors = 'colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc'
-    const [glass, hdr, old] = await Promise.all([
+    const [glass, old] = await Promise.all([
       look({
         picture: 'color=red@0.5',
         extension: 'webm',
         extra: ['-vf', 'format=yuva420p', '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p'],
       }),
-      look({ extra: ['-c:v', 'libx264', '-x264-params', colors] }),
       look({ extra: ['-vf', 'setfield=tff', '-flags', '+ildct+ilme', '-c:v', 'libx264'] }),
     ])
     expect(reasonToKeep(glass)).toMatch('transparent')
-    expect(reasonToKeep(hdr)).toMatch('HDR')
     expect(reasonToKeep(old)).toMatch('interlaced')
   })
 
