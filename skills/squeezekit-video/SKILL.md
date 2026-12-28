@@ -1,6 +1,6 @@
 ---
 name: squeezekit-video
-description: Set up, configure and debug @squeezekit/vite-plugin-squeeze-video, a Vite plugin that makes videos smaller at build time with ffmpeg (AV1, H.264, transparent videos, VMAF quality search, posters, versions for small screens). Use it when a project built with Vite or Vite+ has MP4, MOV, WebM or other video files, large animated GIFs, transparent videos, background or hero videos, slow video starts or layout shift around videos, and when the code mentions @squeezekit/vite-plugin-squeeze-video or squeezeVideo.
+description: Set up, configure and debug @squeezekit/vite-plugin-squeeze-video, a Vite plugin that makes videos smaller at build time with ffmpeg (AV1, H.264, HLS streaming, transparent videos, VMAF quality search, posters, versions for small screens). Use it when a project built with Vite or Vite+ has MP4, MOV, WebM or other video files, large animated GIFs, transparent videos, films and other long videos, background or hero videos, slow video starts or layout shift around videos, and when the code mentions @squeezekit/vite-plugin-squeeze-video or squeezeVideo.
 ---
 
 # SqueezeKit video plugin
@@ -40,6 +40,7 @@ Start without options. The defaults suit most projects.
 | A video in 4K on a normal page                | `maxSize: 1920`                                         |
 | A button that turns on the sound              | `sound: true`                                           |
 | No poster                                     | `poster: false`                                         |
+| A film or a lecture                           | `videos: { '**/film.mp4': { streaming: true } }`        |
 | Smaller files in `public/` with the same name | `public: 'encode'`                                      |
 | Leave a video alone                           | `exclude: '**/raw/*'`                                   |
 
@@ -61,16 +62,27 @@ A transparent video or GIF in a `<video>` becomes HEVC for Safari and VP9 for al
 
 An import alone gets one URL, and no single file is right for all browsers. So put the import and the `<video>` into the same file.
 
+## Long videos
+
+A film of some minutes takes long to start with a slow connection. `streaming` creates several qualities with HLS, and Safari, Chrome and Edge change between them while the video plays. No script and no player library is needed. Firefox gets one of the normal files.
+
+1. Turn it on for the films, and not for the whole project: `videos: { '**/film.mp4': { streaming: true } }`. Videos under 30 seconds stay normal files, and `minSeconds` changes this.
+2. Use a `<video>` element with the file. A script that loads the URL gets a normal file. A `loop` turns the stream off.
+3. Add `preload="none"` when many visitors do not press play. Chrome and Edge load about 12 seconds otherwise.
+4. Tell the user that the output gets about twice as large, with hundreds of files. The folders next to a playlist have to stay where they are.
+
+If the project already uses a service or a library for streaming, such as hls.js, leave it as it is.
+
 ## Common mistakes
 
 - Caching `node_modules/.cache` before `npm ci`, which deletes it. Restore the cache after the installation.
 - Reading `video.src` in a script. Use `video.currentSrc`.
 - Exporting HDR videos from an iPhone without HDR first. The plugin already gives them normal colors. If the user wants to keep the HDR, add the video to `exclude`.
 - Changing the order or the `type` of the two sources of a transparent video. `video/quicktime` is right for the MP4 file. Safari would show a background otherwise.
-- Using it for films and lectures. These need streaming with several qualities, such as HLS.
+- Turning on `streaming` for short videos or for videos in the background. One file is better for them.
 - Looking for smaller videos in `vite dev`. They are only created in a build. GIF files in a `<video>` are the exception.
 - Passing the URL of a GIF to a component with a `<video>`. The plugin only sees GIF files that the element names itself.
 
 ## Check the result
 
-After a build, look for several `<source>` elements in the `<video>`. In Chrome, `document.querySelector('video').currentSrc` should be the AV1 file. Play the video, and jump to the middle of it.
+After a build, look for several `<source>` elements in the `<video>`. In Chrome, `document.querySelector('video').currentSrc` should be the AV1 file, or a playlist (`.m3u8`) with `streaming`. Play the video, and jump to the middle of it.

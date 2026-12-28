@@ -19,25 +19,27 @@ Run `npm run check` and `npm test` before you say that something is done. After 
 
 ## Code
 
-| File             | Task                                                                           |
-| ---------------- | ------------------------------------------------------------------------------ |
-| `src/index.ts`   | Entry. Returns four Vite plugins: scripts, components, output, and GIFs in dev |
-| `src/tools.ts`   | What the `squeezekit` command uses from this package                           |
-| `src/options.ts` | Option types with their editor documentation, defaults and checks              |
-| `src/context.ts` | What the steps share in one build, the cache, and when an original stays       |
-| `src/analyze.ts` | Reads what ffmpeg says about a video                                           |
-| `src/plan.ts`    | Decides on the size, the sound and the whole pictures of a new file            |
-| `src/hdr.ts`     | Creates the table that turns HDR colors into normal ones                       |
-| `src/gif.ts`     | Reads the times of a GIF, and whether the page is visible through it           |
-| `src/alpha.ts`   | Finds out whether a video is transparent, and gives hidden parts a color       |
-| `src/hevc.ts`    | Joins the colors and the transparency to one HEVC video for Safari             |
-| `src/search.ts`  | Finds the strongest compression that looks like the original                   |
-| `src/encode.ts`  | The settings of ffmpeg                                                         |
-| `src/mp4.ts`     | Moves the index of MP4 files, removes notes, repairs AV1, and reads the codec  |
-| `src/poster.ts`  | The first picture as an image                                                  |
-| `src/markup.ts`  | Changes `<video>` elements, the same for all file types                        |
-| `src/report.ts`  | What is printed during and after a build                                       |
-| `playground/`    | Plays built videos and compares them with the originals                        |
+| File               | Task                                                                           |
+| ------------------ | ------------------------------------------------------------------------------ |
+| `src/index.ts`     | Entry. Returns four Vite plugins: scripts, components, output, and GIFs in dev |
+| `src/tools.ts`     | What the `squeezekit` command uses from this package                           |
+| `src/options.ts`   | Option types with their editor documentation, defaults and checks              |
+| `src/context.ts`   | What the steps share in one build, the cache, and when an original stays       |
+| `src/analyze.ts`   | Reads what ffmpeg says about a video                                           |
+| `src/plan.ts`      | Decides on the size, the sound and the whole pictures of a new file            |
+| `src/hdr.ts`       | Creates the table that turns HDR colors into normal ones                       |
+| `src/gif.ts`       | Reads the times of a GIF, and whether the page is visible through it           |
+| `src/alpha.ts`     | Finds out whether a video is transparent, and gives hidden parts a color       |
+| `src/hevc.ts`      | Joins the colors and the transparency to one HEVC video for Safari             |
+| `src/search.ts`    | Finds the strongest compression that looks like the original                   |
+| `src/encode.ts`    | The settings of ffmpeg                                                         |
+| `src/mp4.ts`       | Moves the index of MP4 files, removes notes, repairs AV1, and reads the codec  |
+| `src/fragments.ts` | Cuts a finished MP4 file into the parts of a stream                            |
+| `src/stream.ts`    | Writes the playlists and the parts                                             |
+| `src/poster.ts`    | The first picture as an image                                                  |
+| `src/markup.ts`    | Changes `<video>` elements, the same for all file types                        |
+| `src/report.ts`    | What is printed during and after a build                                       |
+| `playground/`      | Plays built videos and compares them with the originals                        |
 
 `@squeezekit/core` finds elements in HTML, JSX, Vue and Svelte, it finds ffmpeg, and it encodes images.
 
@@ -87,6 +89,16 @@ Run `npm run check` and `npm test` before you say that something is done. After 
 - Raise `ALPHA_VERSION` when a transparent video gives other files, and not `VERSION`.
 - Encoders write down how bright an HDR original is, also when the colors are normal ones. `sidedata=mode=delete` removes this.
 - Old files in the cache know nothing new about a video. `about.json` has the same key as before, so a new field of `Analysis` can be missing.
+- Chrome and Edge always start a stream with the smallest version, and look at the connection after each part. Four parts of one second at the start get people to a good quality sooner. `cutAt` in `src/fragments.ts` has the times, and `CUTS` tells them to the encoder. Both have to be the same.
+- Safari starts with the first version in the playlist, so the smallest one comes first. With the largest one first, an AV1 film started after 3.2 instead of 1.0 seconds at 8 Mbit/s.
+- One playlist only has one codec. Edge 159 stops with an error when it changes between AV1 and H.264.
+- Safari does not try the next `<source>` after a playlist that it cannot decode. So `type` has to name the codecs. Chrome then refuses the one with AV1, although it could play it.
+- Safari stops a stream where its sound ends. `fillSound` adds silence, and refuses sound that is much longer than the pictures.
+- Each part is its own file. With parts of one large file, Edge refuses videos from another domain, and it loads more than it needs.
+- ffmpeg shows the pictures of a cut file with H.264 two pictures too late, also when it cut the file itself. Browsers do not. Compare the order of the pictures and not their first time.
+- The parts of a stream are written in `writeBundle` and not with `emitFile`. Vite would print a line for each of them. `generateBundle` only emits them when nothing is written to the disk.
+- Vite does not know `.m3u8` files. They need `?url`, or components cannot import them.
+- Raise `STREAM_VERSION` when a playlist or a part changes. `CUTS` is a part of the cache key by itself.
 - ffmpeg needs a real file for MP4, because it goes back to the start to write the index.
 - The key of the cache has no version of ffmpeg on purpose. Raise `VERSION` in `src/context.ts` when the same options give other files. Also delete the cache of the playground, or you look at old files.
 - Names such as `Lavf` or `Lavc` in a file change with every version of ffmpeg. `PLAIN` in `src/encode.ts` removes them.

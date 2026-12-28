@@ -40,12 +40,21 @@ The most pixels on the longer side. Larger videos get smaller, and smaller ones 
 - `true` always keeps it.
 - `false` always removes it.
 
+### `streaming`
+
+**Type:** `{ minSeconds?: number } | boolean`\
+**Default:** `false`
+
+Lets browsers change between several qualities of a long video while it plays. So it starts soon with a slow connection too, and gets better when the connection is fast enough. This uses HLS, which needs no script. [What it does, and when it helps](how-it-works.md#long-videos).
+
+`true` is for videos of at least 30 seconds, and `{ minSeconds: 60 }` changes this. It is off by default, because it creates many files: about 230 for 90 seconds, and 1,200 for ten minutes. Turn it on for the films of your page with [`videos`](#videos).
+
 ### `videos`
 
 **Type:** `Record<string, VideoSettings>`\
 **Default:** `{}`
 
-Other settings for some videos, by glob. The first one that matches is used. Each can have `quality`, `maxSize` and `sound`.
+Other settings for some videos, by glob. The first one that matches is used. Each can have `quality`, `maxSize`, `sound` and `streaming`.
 
 ```ts
 import squeezeVideo from '@squeezekit/vite-plugin-squeeze-video'
@@ -54,6 +63,7 @@ squeezeVideo({
   videos: {
     '**/hero.mp4': { quality: 90, maxSize: 1920 },
     '**/screen-recordings/*': { quality: 97 },
+    '**/film.mp4': { streaming: true },
   },
 })
 ```
@@ -72,7 +82,7 @@ How long the encoders try to make a file smaller. All of them look the same. `'f
 **Type:** `{ width?: number, screen?: number } | boolean`\
 **Default:** `{ width: 1280, screen: 640 }`
 
-A version for small screens. It is `width` pixels wide, and screens of up to `screen` CSS pixels load it. Only videos that are at least 1.4 times as wide get one, and only when it is smaller. `false` turns it off, which saves up to a third of the time.
+A version for small screens. It is `width` pixels wide, and screens of up to `screen` CSS pixels load it. Only videos that are at least 1.4 times as wide get one, and only when it is smaller. Videos with [`streaming`](#streaming) need none. `false` turns it off, which saves up to a third of the time.
 
 ### `poster`
 

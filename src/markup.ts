@@ -171,6 +171,7 @@ export function videoChanger(
     if (find(tag, 'vite-ignore')) return
     const sources = children.filter(({ name }) => name === 'source')
     const unheard = isUnheard(tag, code)
+    const loops = find(tag, 'loop') !== undefined
 
     const src = find(tag, 'src')
     if (src) {
@@ -180,7 +181,7 @@ export function videoChanger(
       if (!isGif) await complete(file)
       // Without `src`, other sources or a spread would decide what plays.
       const canHaveSources = sources.length === 0 && !dynamic && tag.spread === undefined
-      const list = canHaveSources ? await versions(file, { unheard, small: true }) : undefined
+      const list = canHaveSources ? await versions(file, { unheard, small: true, loops }) : undefined
       if (isGif && !(list ?? (await squeeze(file)))) return showGif(file, src)
       if (isGif) await complete(file)
       if (canHaveSources && !list) return
@@ -229,7 +230,8 @@ export function videoChanger(
         skip('', 'its first source is AV1 already')
         continue
       }
-      const list = await versions(file, { unheard, small: groups.size === 1 && condition === undefined })
+      const small = groups.size === 1 && condition === undefined
+      const list = await versions(file, { unheard, small, loops })
       if (!list) {
         if (isGif) showGif(file, find(best, 'src')!)
         continue

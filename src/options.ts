@@ -26,6 +26,21 @@ export interface VideoSettings {
    * @default 'auto'
    */
   sound?: 'auto' | boolean
+  /**
+   * Lets browsers change between several qualities of a long video while it plays, so that it also starts
+   * soon with a slow connection. This uses HLS. It creates many files, and building takes longer.
+   * @default false
+   */
+  streaming?: StreamingOptions | boolean
+}
+
+/** Several qualities of long videos. */
+export interface StreamingOptions {
+  /**
+   * Shorter videos stay single files.
+   * @default 30
+   */
+  minSeconds?: number
 }
 
 /** A smaller version for small screens. */
@@ -111,7 +126,9 @@ export interface VideoOptions extends VideoSettings {
   report?: 'summary' | 'verbose' | false
 }
 
-export type Settings = Required<VideoSettings>
+export interface Settings extends Required<Omit<VideoSettings, 'streaming'>> {
+  streaming: Required<StreamingOptions> | false
+}
 
 export interface ResolvedOptions extends Settings {
   formats: 'auto' | VideoFormat[]
@@ -134,7 +151,7 @@ export interface ResolvedOptions extends Settings {
 export const NAME = '@squeezekit/vite-plugin-squeeze-video'
 const ENV = 'SQUEEZEKIT_VIDEO_'
 
-const SETTING_NAMES = ['quality', 'maxSize', 'sound'] as const
+const SETTING_NAMES = ['quality', 'maxSize', 'sound', 'streaming'] as const
 /** The names of all options. */
 export const OPTION_NAMES: readonly string[] = [
   'formats',
@@ -154,7 +171,8 @@ export const OPTION_NAMES: readonly string[] = [
   'report',
 ]
 
-const DEFAULTS: Settings = { quality: 94, maxSize: false, sound: 'auto' }
+const DEFAULTS: Settings = { quality: 94, maxSize: false, sound: 'auto', streaming: false }
+const STREAMING: Required<StreamingOptions> = { minSeconds: 30 }
 const SMALL: Required<SmallOptions> = { width: 1280, screen: 640 }
 
 const check: OptionChecks = new OptionChecks(NAME)
@@ -170,7 +188,21 @@ function settingsOf(input: VideoSettings, base: Settings, label = ''): Settings 
     )
   }
   check.oneOf(sound, ['auto', true, false], `"sound"${label}`)
-  return { quality, maxSize, sound }
+  const streaming = input.streaming === undefined ? base.streaming : streamingOf(input.streaming, label)
+  return { quality, maxSize, sound, streaming }
+}
+
+function streamingOf(input: StreamingOptions | boolean, label: string): Required<StreamingOptions> | false {
+  if (typeof input === 'boolean') return input && STREAMING
+  check.object(input, `"streaming"${label}`)
+  check.keys(input, ['minSeconds'], `option in "streaming"${label}`)
+  const { minSeconds = STREAMING.minSeconds } = input
+  if (!(typeof minSeconds === 'number' && minSeconds >= 0 && minSeconds < Infinity)) {
+    throw check.error(
+      `"minSeconds" of "streaming"${label} must be a number of at least 0, got ${show(minSeconds)}.`,
+    )
+  }
+  return { minSeconds }
 }
 
 function smallOf(input: SmallOptions | boolean): Required<SmallOptions> | false {

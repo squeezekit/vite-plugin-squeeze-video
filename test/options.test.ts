@@ -13,6 +13,19 @@ describe('resolveOptions', () => {
     [{ quality: 0 }, '"quality" must be a number from 1 to 100, got 0.'],
     [{ maxSize: 1.5 }, '"maxSize" must be false or a whole number of at least 16, got 1.5.'],
     [{ sound: 'no' }, '"sound" must be one of "auto", true, false, got "no".'],
+    [{ streaming: 60 }, '"streaming" must be an object, got 60.'],
+    [
+      { streaming: { minSecond: 60 } },
+      'Unknown option in "streaming" "minSecond". Did you mean "minSeconds"?',
+    ],
+    [
+      { streaming: { minSeconds: -1 } },
+      '"minSeconds" of "streaming" must be a number of at least 0, got -1.',
+    ],
+    [
+      { videos: { 'a/*': { streaming: { minSeconds: '9' } } } },
+      '"minSeconds" of "streaming" of "a/*" must be a number of at least 0, got "9".',
+    ],
     [{ small: 640 }, '"small" must be an object, got 640.'],
     [{ small: { widht: 640 } }, 'Unknown option in "small" "widht". Did you mean "width"?'],
     [{ small: { screen: 0 } }, '"screen" of "small" must be a positive whole number'],
@@ -33,8 +46,23 @@ describe('resolveOptions', () => {
       videos: { 'hero/*': { quality: 90, sound: false }, 'demo/*': { maxSize: false } },
     })
     expect(videos).toEqual([
-      { pattern: 'hero/*', settings: { quality: 90, maxSize: 1920, sound: false } },
-      { pattern: 'demo/*', settings: { quality: 94, maxSize: false, sound: 'auto' } },
+      { pattern: 'hero/*', settings: { quality: 90, maxSize: 1920, sound: false, streaming: false } },
+      { pattern: 'demo/*', settings: { quality: 94, maxSize: false, sound: 'auto', streaming: false } },
+    ])
+  })
+
+  it('lets browsers change the quality of some videos', () => {
+    expect(resolve({}).streaming).toBe(false)
+    expect(resolve({ streaming: true }).streaming).toEqual({ minSeconds: 30 })
+    const { streaming, videos } = resolve({
+      streaming: { minSeconds: 60 },
+      videos: { 'a/*': { quality: 90 }, 'b/*': { streaming: false }, 'c/*': { streaming: {} } },
+    })
+    expect(streaming).toEqual({ minSeconds: 60 })
+    expect(videos.map(({ settings }) => settings.streaming)).toEqual([
+      { minSeconds: 60 },
+      false,
+      { minSeconds: 30 },
     ])
   })
 

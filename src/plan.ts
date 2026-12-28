@@ -3,7 +3,7 @@ import { ALPHA_VERSION, type Alpha } from './alpha.ts'
 import type { Analysis } from './analyze.ts'
 import { GIF_VERSION, type Pictures } from './gif.ts'
 import { HDR_VERSION, signalOf, type Hdr } from './hdr.ts'
-import type { Effort, Settings, VideoFormat } from './options.ts'
+import type { Effort, Settings, StreamingOptions, VideoFormat } from './options.ts'
 
 /** Names of the colors, for browsers and ffmpeg. */
 export interface Colors {
@@ -49,6 +49,8 @@ export interface EncodeJob {
   sound: 'copy' | { channels: 1 | 2; bitrate: number } | false
   /** The pictures of a GIF. Missing for all other videos. */
   gif?: Pictures
+  /** Where a stream can change its quality, for the encoder. Missing for all other videos. */
+  cuts?: string
 }
 
 /** Screens show 60 pictures per second, or a little more. */
@@ -108,6 +110,31 @@ export function reasonToKeep(analysis: Analysis, canBeClear = false): string | u
   if (strange) return strange
   if (analysis.interlaced) return 'it is interlaced, like old recordings for TV'
   return undefined
+}
+
+/** The longer sides of the smaller qualities of a stream. */
+const STREAM_SIZES = [2560, 1920, 1280, 854, 640]
+/** Each quality is at least this much smaller than the one before. */
+const STREAM_STEP = 1.3
+
+/** The longer sides of all qualities of a stream, from the largest to the smallest. */
+export function streamSizes({ width, height }: Look): number[] {
+  const sizes = [Math.max(width, height)]
+  for (const size of STREAM_SIZES) if (size * STREAM_STEP <= sizes.at(-1)!) sizes.push(size)
+  return sizes
+}
+
+/** The reason why a video cannot have several qualities. */
+export function reasonNotToStream(
+  { gif, transparent, hdr, seconds }: Analysis,
+  look: Look,
+  { minSeconds }: Required<StreamingOptions>,
+): string | undefined {
+  if (gif) return 'it is a GIF'
+  if (transparent) return 'it is transparent'
+  if (hdr) return 'it has HDR colors'
+  if (seconds < minSeconds) return `it is shorter than ${minSeconds} seconds`
+  return streamSizes(look).length === 1 ? 'it is too small for several qualities' : undefined
 }
 
 /** What changes HDR colors. All usual builds of ffmpeg have these filters. */

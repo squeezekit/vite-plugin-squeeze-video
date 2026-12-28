@@ -21,6 +21,7 @@ import { createFilter, type ResolvedConfig } from 'vite'
 import { ALPHA_VERSION, alphaLayer, isVisible, withAlpha } from './alpha.ts'
 import { GIF_FILE, analyze, type Analysis } from './analyze.ts'
 import { FORMATS, WEBM_SOUND_ENCODER, encode } from './encode.ts'
+import { CUTS, cutMovie } from './fragments.ts'
 import { GIF_VERSION } from './gif.ts'
 import { cleanMp4, typeOf } from './mp4.ts'
 import { NAME, type ResolvedOptions, type Settings, type VideoFormat } from './options.ts'
@@ -29,8 +30,10 @@ import {
   lookOf,
   planJob,
   playsEverywhere,
+  reasonNotToStream,
   reasonToKeep,
   strangeColors,
+  streamSizes,
   type ClearFormat,
   type EncodeJob,
   type FileFormat,
@@ -39,6 +42,7 @@ import {
 import { createPoster, type PosterFormat } from './poster.ts'
 import { FORMAT_NAMES, Report, type Entry } from './report.ts'
 import { chooseQuality, type Choice } from './search.ts'
+import { createStream, type Stream } from './stream.ts'
 
 /** Raise this when the same options give other videos than before. For HDR colors, there is `HDR_VERSION`. */
 const VERSION = 1
@@ -94,6 +98,11 @@ const SMALLEST_AV1 = 64
 const SMALLEST_HEVC = 16
 /** A small version needs this much more pixels in the width of the large one. */
 const MUCH_WIDER = 1.4
+/**
+ * Hardly any connection is slower than this many bits per second. A video that needs less plays at once
+ * everywhere, and a stream would only look worse in its first seconds.
+ */
+const SLOW_CONNECTION = 1e6
 /** The longer side of a poster. It is only there until the video plays. */
 const POSTER_SIZE = 1920
 
@@ -124,6 +133,16 @@ export interface Usage {
   unheard: boolean
   /** The element can get a smaller version for small screens. */
   small: boolean
+  /** It starts again at its end. */
+  loops: boolean
+}
+
+/** One of the qualities of a stream. */
+interface Step {
+  /** The longer side. */
+  size: number
+  /** The compression of the next larger one, where the search starts. */
+  crf: number
 }
 
 export interface Details {
@@ -146,6 +165,8 @@ export interface Context {
   options: ResolvedOptions
   report: Report
   cache: Cache
+  /** The streams that were created, by their folder. Their files are only written after everything else. */
+  streams: ReadonlyMap<string, Stream>
   /** The one file for a video that a script loads. Without one, the original stays. */
   squeeze(file: string): Promise<string | undefined>
   /** All files that an element needs, best first. Without any, the original stays. */
@@ -177,6 +198,7 @@ async function hashOf(file: string): Promise<string> {
 }
 
 export function createContext(options: ResolvedOptions, config: ResolvedConfig): Context {
+  const streams = new Map<string, Stream>()
   const { root } = config
   const dir = options.cacheDir ? path.resolve(root, options.cacheDir) : defaultCacheDir(config, 'video')
   const concurrency = options.concurrency ?? (availableParallelism() >= 8 ? 2 : 1)
@@ -193,6 +215,9 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
   const better = formats.slice(0, formats.indexOf(common))
   // Safari would show the VP9 file with a background, so it needs its own file or no file changes.
   const clearFormats: readonly ClearFormat[] = isSupported(CLEAR_VP9, target) ? ['vp9'] : ['hevc', 'vp9']
+  // Only Safari takes a stream with AV1. Chrome and Edge say that they cannot play it.
+  const hasSafari = clearFormats.length > 1
+  const streamFormats = formats.filter((format) => format === 'h264' || hasSafari)
 
   const accepts = createFilter(options.include, options.exclude, { resolve: root })
   const special = options.videos.map(({ pattern, settings }) => ({
@@ -304,8 +329,9 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
     goal: number,
     start?: number,
   ): Promise<Choice | undefined> =>
-    // Another element can use the same video without its sound. The pictures are the same.
-    remember(file, 'quality', [{ ...job, sound: undefined }, goal, start], async () => {
+    // Another element can use the same video without its sound. The pictures are the same, and the
+    // cuts for a stream do not change how they look.
+    remember(file, 'quality', [{ ...job, sound: undefined, cuts: undefined }, goal, start], async () => {
       const ffmpeg = await ffmpegFor(file, job.look, encodersFor(job.format, job.sound))
       return (
         ffmpeg &&
@@ -331,6 +357,7 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
     maxWidth: number | undefined,
     /** Somebody waits for it in `vite dev`. */
     isDraft = false,
+    step?: Step,
   ): Promise<Result | undefined> => {
     const settings = settingsFor(file)
     const analysis = await about(file)
@@ -344,7 +371,7 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
       return undefined
     }
     const { maxSize, quality, sound } = settings
-    const look = lookOf(analysis, maxSize, maxWidth)
+    const look = lookOf(analysis, step?.size ?? maxSize, maxWidth)
     if (format === 'av1' && common !== 'av1' && Math.min(look.width, look.height) < SMALLEST_AV1) {
       return undefined
     }
@@ -356,18 +383,23 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
     const isDone = format === 'av1' && analysis.codec === 'av1' && !analysis.hdr
     if (isDone && look.width >= analysis.width) return undefined
     const effort = isDraft ? 'fast' : options.effort
-    const plan = (size: Look): EncodeJob => planJob(analysis, size, format, { effort, sound }, unheard)
+    // All elements and scripts get the same files, also when only one of them can have a stream.
+    const cuts = !isClear && !whyNoStream(file, analysis) && { cuts: CUTS }
+    const plan = (size: Look): EncodeJob => ({
+      ...planJob(analysis, size, format, { effort, sound }, unheard),
+      ...cuts,
+    })
     const job = plan(look)
     const { seconds } = analysis
     // The large version is a good start for the small one.
     const large = maxWidth && (await choose(file, plan(lookOf(analysis, maxSize)), seconds, quality))
     const choice = isDraft
       ? { crf: FORMATS[format].usual, score: undefined }
-      : await choose(file, job, seconds, quality, large ? large.crf : undefined)
+      : await choose(file, job, seconds, quality, step?.crf ?? (large ? large.crf : undefined))
     if (!choice) return undefined
     const key = digest(await hash(file), fingerprint([VERSION, job, choice.crf]))
     const extension = format === 'vp9' ? 'webm' : 'mp4'
-    const name = `${safeStem(file, 'video')}${maxWidth ? '-small' : ''}.${extension}`
+    const name = `${safeStem(file, 'video')}${step ? `-${step.size}` : maxWidth ? '-small' : ''}.${extension}`
     let variant = await cache.find(key, name)
     if (!variant) {
       const ffmpeg = await ffmpegFor(file, look, encodersFor(format, job.sound))
@@ -538,6 +570,93 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
     return list.map((version) => ({ ...version, media }))
   }
 
+  /** Why a video has no stream, as far as that is known before it is encoded. */
+  const whyNoStream = (file: string, analysis: Analysis): string | undefined => {
+    const { streaming, maxSize } = settingsFor(file)
+    if (!streaming) return 'nobody asked for it'
+    if (streamFormats.length === 0) return 'only Safari plays AV1 in a stream, and build.target has no Safari'
+    return reasonNotToStream(analysis, lookOf(analysis, maxSize), streaming)
+  }
+
+  /** Creates the smaller qualities of a stream, from the largest to the smallest. */
+  const ladder = async (
+    file: string,
+    analysis: Analysis,
+    format: VideoFormat,
+    unheard: boolean,
+  ): Promise<Result[]> => {
+    const first = await make(file, format, unheard)
+    if (!first) return []
+    const steps = [first]
+    let { crf } = first.entry.video!.choice
+    for (const size of streamSizes(lookOf(analysis, settingsFor(file).maxSize)).slice(1)) {
+      const step = { size, crf }
+      const result = await once(file, `${format} ${unheard} step ${size}`, () =>
+        encoded(file, format, unheard, undefined, false, step),
+      )
+      if (!result) break
+      crf = result.entry.video!.choice.crf
+      if (result.bytes < steps.at(-1)!.bytes * SMALLER) steps.push(result)
+    }
+    return steps.length > 1 ? steps : []
+  }
+
+  /** The playlists for a long video, best first. Browsers without HLS take one of the files after them. */
+  const streamsOf = async (file: string, analysis: Analysis, usage: Usage): Promise<Version[]> => {
+    const { unheard, loops } = usage
+    // The report already says why a video stays as it is.
+    if (!settingsFor(file).streaming || reasonToKeep(analysis, true)) return []
+    const refuse = (reason: string): Version[] => {
+      report.skipped(report.relative(file), 'as a stream', reason)
+      return []
+    }
+    const reason = whyNoStream(file, analysis)
+    if (reason) return refuse(reason)
+    // Chrome and Edge would show the smallest version again in each round.
+    if (loops) return refuse('it plays in a loop')
+    const largest = await make(file, streamFormats.at(-1)!, unheard)
+    if (!largest) return []
+    if ((largest.bytes * 8) / analysis.seconds < SLOW_CONNECTION) {
+      return refuse('it needs so little data that it plays at once with any connection')
+    }
+    try {
+      // This fails for videos that cannot be cut, before the other qualities take their time.
+      cutMovie(await readFile(largest.file))
+      const lists = await Promise.all(
+        streamFormats.map(async (format) => {
+          const steps = await ladder(file, analysis, format, unheard)
+          return steps.length > 0 ? [await streamFrom(file, analysis, steps)] : []
+        }),
+      )
+      const found = lists.flat()
+      return found.length > 0 ? found : refuse('its smaller versions need as much data')
+    } catch (error) {
+      if (options.onError === 'fail' && error instanceof Error && 'plugin' in error) throw error
+      const message = error instanceof Error ? error.message : String(error)
+      report.warn(`${report.relative(file)} cannot become a stream: ${message}.`)
+      return []
+    }
+  }
+  const streamFrom = async (file: string, analysis: Analysis, steps: Result[]): Promise<Version> => {
+    const { every } = lookOf(analysis, false)
+    const qualities = steps.map(({ file: name, type, entry }) => {
+      const { width, height } = entry.video!
+      const codecs = /codecs="(.*)"/.exec(type)![1]!
+      return { file: name, width, height, rate: analysis.rate / every, codecs }
+    })
+    // Safari starts with the first one, and the smallest is there soonest.
+    const stream = await createStream(qualities.toReversed())
+    const { id, playlist, type } = stream
+    const variant = await cache.store(id, `${safeStem(file, 'video')}.m3u8`, async () =>
+      Buffer.from(playlist),
+    )
+    created.add(path.normalize(variant.file))
+    setOrigin(variant.file, file)
+    streams.set(id, stream)
+    report.streamed(file, { format: steps[0]!.entry.video!.format, qualities, stream })
+    return { file: variant.file, type }
+  }
+
   const isOwn = (file: string): boolean => created.has(path.normalize(file)) || !accepts(file)
   const told = (file: string, result: Result | undefined): Result | undefined => {
     if (result) report.changed(file, result.entry)
@@ -549,6 +668,7 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
     options,
     report,
     cache,
+    streams,
     async squeeze(file) {
       if (isOwn(file)) return undefined
       if (clearFormats.length === 1) {
@@ -558,8 +678,9 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
       }
       return told(file, await forAll(file, false))?.file
     },
-    async versions(file, { unheard, small: canBeSmall }) {
+    async versions(file, usage) {
       if (isOwn(file)) return undefined
+      const { unheard, small: canBeSmall } = usage
       const { size } = await stat(file)
       const analysis = await once(file, 'about', () => about(file))
       const { small } = options
@@ -567,6 +688,8 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
         analysis && !reasonToKeep(analysis, true) && lookOf(analysis, settingsFor(file).maxSize).width
       const smallWidth = canBeSmall && small && wide && wide >= small.width * MUCH_WIDER && small.width
       if (analysis?.transparent) {
+        // This only tells people why they get none.
+        await streamsOf(file, analysis, usage)
         const clear = await clearVersions(file, analysis, unheard, smallWidth || false)
         if (clear) return clear
       }
@@ -574,7 +697,8 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
       const type = MIME[path.extname(file).slice(1).toLowerCase()]
       // A new file with normal colors is better than an HDR original, also when it is larger.
       const original = { file: undefined, bytes: analysis?.hdr ? Infinity : size, type, entry: undefined }
-      const [forEveryone, ...first] = await Promise.all([
+      const [playlists, forEveryone, ...first] = await Promise.all([
+        analysis ? streamsOf(file, analysis, usage) : [],
         forAll(file, unheard),
         ...better.map((format) => make(file, format, unheard)),
       ])
@@ -598,7 +722,8 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
       })
 
       const tiny: Result[] = []
-      if (smallWidth && !analysis.transparent) {
+      // Phones play the stream, and it has small versions too.
+      if (smallWidth && !analysis.transparent && playlists.length === 0) {
         const list = await Promise.all(formats.map((format) => make(file, format, unheard, smallWidth)))
         // A phone that plays AV1 would otherwise load the large file.
         const limit = Math.min(...large.map(({ bytes }) => bytes)) * SMALLER
@@ -608,10 +733,10 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
           }
         }
       }
-      if (large.length === 1 && !forEveryone && tiny.length === 0) return undefined
+      if (large.length === 1 && !forEveryone && tiny.length + playlists.length === 0) return undefined
       const best = large[0]!
       if (best.entry) report.changed(file, best.entry)
-      if (tiny.length === 0) return large.map(versionOf)
+      if (tiny.length === 0) return [...playlists, ...large.map(versionOf)]
 
       const list = [...forLarge(large.map(versionOf)), ...tiny.map(versionOf)]
       const hasCommon = tiny.some(({ entry }) => entry.video!.format === common)

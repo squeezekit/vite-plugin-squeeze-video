@@ -3,7 +3,7 @@
 1. **Find videos.** The plugin sees `mp4`, `m4v`, `mov`, `webm`, `mkv`, `avi` and `ogv` files in `<video>` elements, in imports, in `import.meta.glob`, in `new URL('./intro.mp4', import.meta.url)` and in `public/`. It sees `gif` files only in `<video>` elements.
 2. **Look.** ffmpeg reads the size, the colors and the sound of each video.
 3. **Choose the quality.** Some parts of the video are encoded and compared with the original, until the smallest file with the right score is found.
-4. **Encode.** ffmpeg writes AV1 and H.264, for large and for small screens. [Transparent videos](#transparent-videos) become HEVC and VP9.
+4. **Encode.** ffmpeg writes AV1 and H.264, for large and for small screens. [Transparent videos](#transparent-videos) become HEVC and VP9. [Long videos](#long-videos) can get more sizes.
 5. **Compare.** A new file that replaces the original has to be at least 15% smaller, because the video loses a little every time. An AV1 file is only used when it is at least 10% smaller than the H.264 file.
 6. **Write.** The results go to a cache.
 
@@ -69,6 +69,58 @@ A video in the background of a page often has a sound track that nobody ever hea
 A script can still find the element in another way, for example with `document.querySelector('video')`. If your page has a button for the sound, set [`sound: true`](options.md#sound) for this video.
 
 AAC with up to 200 kbit/s is copied without a change. Everything else becomes AAC. The VP9 file of a transparent video gets Opus instead, because WebM files cannot contain AAC.
+
+## Long videos
+
+A browser usually loads one file from start to end. When the connection is too slow for it, people wait. With the option [`streaming`](options.md#streaming), a long video also exists in several sizes, cut into short parts. The browser looks at the connection after each part, and takes the next one from a larger or a smaller size. This is called HLS, and it needs no script:
+
+```html
+<video poster="/assets/film-Dk2.webp" width="1920" height="1080" controls>
+  <source src="/assets/film-C1x.m3u8" type="application/vnd.apple.mpegurl; codecs='av01…'" />
+  <source src="/assets/film-B8q.m3u8" type="application/vnd.apple.mpegurl; codecs='avc1…'" />
+  <source src="/assets/film-Fz4.mp4" type="video/mp4; codecs='av01…'" />
+  <source src="/assets/film-A7n.mp4" type="video/mp4; codecs='avc1…'" />
+</video>
+```
+
+| Browser                                     | What it plays           |
+| ------------------------------------------- | ----------------------- |
+| Safari on devices with a chip for AV1       | The stream with AV1     |
+| Other Safari                                | The stream with H.264   |
+| Chrome and Edge, from about version 142     | The stream with H.264   |
+| Firefox on computers, older Chrome and Edge | One of the normal files |
+
+**When it helps.** We measured how long a film takes to start. It has 90 seconds in 1920x1080 with much moving water, and needs 3.9 Mbit/s as AV1 and 5.8 Mbit/s as H.264. Most videos need less, so they start sooner on all connections.
+
+| Connection | Edge, one file | Edge, stream | Safari's engine, one file | Safari's engine, stream |
+| ---------- | -------------- | ------------ | ------------------------- | ----------------------- |
+| 1.5 Mbit/s | Over 16 s      | 1.1 s        | Over 16 s                 | 4.3 s                   |
+| 4 Mbit/s   | 6.3 s          | 0.5 s        | Over 16 s                 | 1.6 s                   |
+| 12 Mbit/s  | 0.5 s          | 0.3 s        | 0.9 s                     | 0.9 s                   |
+| 40 Mbit/s  | 0.3 s          | 0.2 s        | 0.9 s                     | 0.7 s                   |
+
+**What it costs.**
+
+- The first seconds are less sharp, because browsers begin with the smallest size. With 40 Mbit/s, the film reached its full size after two seconds. With 12 Mbit/s, Edge stayed at 1280x720.
+- The output needs about twice the space: 327 MB instead of 165 MB for this film. Visitors only load a part of it. There are about 230 files for 90 seconds, and 1,200 for ten minutes.
+- Chrome and Edge play H.264 in a stream, which is larger than AV1. They do not take a stream with AV1.
+- Chrome and Edge finish a part that they have started. When the connection suddenly gets much slower, the video can stop for some seconds.
+- Chrome and Edge load about 12 seconds before anybody presses play, also with `preload="metadata"`. Write `preload="none"` when many visitors do not watch the film. The poster is there anyway.
+
+**Which videos get a stream.** Those of at least 30 seconds in a `<video>` element, when their longer side has at least 832 pixels and they need at least 1 Mbit/s. A video that needs less plays at once with any connection. These stay normal files, and `report: 'verbose'` says why:
+
+- Videos with `loop`. Chrome and Edge would show the smallest size again in each round.
+- GIF files, transparent videos and HDR videos.
+- Videos in scripts, libraries and `public/`, because these have only one URL.
+
+The sizes have 2560, 1920, 1280, 854 and 640 pixels on the longer side, below the size of the video or its [`maxSize`](options.md#maxsize). Each has its own quality search. A size that does not save at least 10% is left out.
+
+**On your server.**
+
+- A playlist (`.m3u8`) names files in a folder next to it. This works with every `base` and on other domains, as long as the folder stays next to the playlist. Copy the whole output folder.
+- The right type for `.m3u8` files is `application/vnd.apple.mpegurl`. Some servers do not know it. Edge 159 and Safari's engine also played the stream without a type, and with a wrong one such as `text/plain`. The parts are MP4 files, which all servers know.
+- The names of the folders change with their content. Your rules for caching the other files of the build are right for them too.
+- Subtitles in a `<track>` work as usual.
 
 ## GIF files
 
@@ -176,7 +228,7 @@ video {
 }
 ```
 
-**The URL in scripts.** An element with several files has no `src`. Read `video.currentSrc` instead of `video.src`. If a script sets `video.src`, it wins over all `<source>` elements.
+**The URL in scripts.** An element with several files has no `src`. Read `video.currentSrc` instead of `video.src`. With [`streaming`](#long-videos), this can be a playlist, which `fetch` cannot turn into a video. If a script sets `video.src`, it wins over all `<source>` elements.
 
 **Scrolling.** Some pages move through a video while people scroll. This only works well when a file has many whole pictures. If your original has at least two per second, new files get as many. Others have one every 5 seconds.
 
@@ -187,5 +239,3 @@ video {
 **Colors.** Safari shows videos and images with slightly different colors, so a poster can look a little different there. Some videos do not say which colors they use, and browsers guess. For a video of 480 to 719 rows, Apple devices guess in another way than others, and AV1 can then look a little different from the original. Programs for video editing write the colors down when they export a video.
 
 **Notes.** New files contain no title and no place. Phones write the place of a recording into videos, and the plugin also removes this from MP4 files that stay.
-
-**Long videos.** Films and lectures need streaming with several qualities, such as HLS. This plugin does not do that.

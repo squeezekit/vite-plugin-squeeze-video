@@ -9,6 +9,7 @@ Important details:
 - The first build takes long: about 95 seconds for a video of 20 seconds in 1920x1080 on a computer with 10 processor cores. Results stay in a cache, so keep `node_modules/.cache/squeezekit` between builds.
 - Without ffmpeg, the build still works. Videos stay as they are, and MP4 files only start faster.
 - It adds `width` and `height`, so videos whose width is set in CSS also need `height: auto`.
+- With `streaming: true`, videos of at least 30 seconds in a `<video>` also get HLS playlists with several qualities. Browsers change between them while the video plays. It is off by default, because it creates hundreds of files. Use it for films and lectures, best with `videos: { '**/film.mp4': { streaming: true } }`. Add `preload="none"` to films that many visitors do not watch.
 - An element gets several `<source>` elements, so scripts have to read `video.currentSrc` and not `video.src`.
 - Videos with `autoplay` and `muted` lose their sound track when no script can reach the element.
 - HDR videos, such as those from iPhones, get normal colors, and the HDR original is not offered anymore. Use `exclude` to keep one.

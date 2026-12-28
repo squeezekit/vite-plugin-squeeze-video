@@ -44,6 +44,7 @@ Without ffmpeg, the build still works. Videos then stay as they are, and MP4 fil
 - **AV1 and H.264.** `<video src="intro.mp4">` gets AV1, and H.264 for devices that cannot play it. This works in HTML, React, Vue and Svelte.
 - **Looks first.** The plugin tries several qualities, measures the difference with VMAF, and takes the smallest file that looks like the original.
 - **Small screens.** Phones get a version with fewer pixels.
+- **Long videos.** With [`streaming`](#long-videos), browsers change between several qualities while a film plays.
 - **Normal colors.** HDR videos, such as those from iPhones, look right on all screens.
 - **GIF files.** `<video src="demo.gif">` gets real videos, which are often less than a tenth of the size.
 - **Transparent videos.** They get one file for Safari and one for all other browsers, because no format works in both.
@@ -107,6 +108,30 @@ Four examples of 3 seconds, with the default options:
 
 The animated WebP of the GIF has 277 kB. [How transparent videos work](docs/how-it-works.md#transparent-videos), and why the order of the two files is important.
 
+## Long videos
+
+A film can be too large for a slow connection. With the option [`streaming`](docs/options.md#streaming), it gets several qualities, and browsers change between them while it plays. This uses HLS and needs no script:
+
+```ts
+import squeezeVideo from '@squeezekit/vite-plugin-squeeze-video'
+
+squeezeVideo({
+  videos: {
+    '**/film.mp4': { streaming: true },
+  },
+})
+```
+
+How long a demanding film of 90 seconds in 1920x1080 took to start in Edge:
+
+| Connection | One file        | With `streaming` |
+| ---------- | --------------- | ---------------- |
+| 1.5 Mbit/s | Over 16 seconds | 1.1 seconds      |
+| 4 Mbit/s   | 6.3 seconds     | 0.5 seconds      |
+| 40 Mbit/s  | 0.3 seconds     | 0.2 seconds      |
+
+Safari, Chrome and Edge play the stream, and Firefox takes one of the normal files. The first seconds are less sharp, and the build creates many files. [When it helps, and what it costs](docs/how-it-works.md#long-videos).
+
 ## Settings for some videos
 
 ```ts
@@ -139,9 +164,7 @@ There is also an [llms.txt](llms.txt) with a short summary and links to all docu
 
 ## Roadmap
 
-Ideas for the next versions. They have no dates yet, and the order can change. If you need one of them, or something else, please [open an issue](https://github.com/squeezekit/vite-plugin-squeeze-video/issues).
-
-- **Long videos.** Create several qualities with HLS, so that a browser can change between them while it plays.
+Everything from the first list is done. If you need something else, please [open an issue](https://github.com/squeezekit/vite-plugin-squeeze-video/issues).
 
 ## Contributing
 

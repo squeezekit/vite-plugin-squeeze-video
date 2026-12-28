@@ -7,7 +7,7 @@ import type { InlineConfig, PluginOption } from 'vite'
 import { beforeAll, describe, expect, it } from 'vite-plus/test'
 import type { VideoOptions } from '../src/index.ts'
 import { NOTHING, RED, gif, moving, painted } from './gifs.ts'
-import { fixture, page, type Files, type Fixture } from './helpers.ts'
+import { fixture, page, type Files, type Fixture, type Output } from './helpers.ts'
 import { TONE, video } from './videos.ts'
 
 const MODERN: InlineConfig = { build: { target: ['chrome125', 'firefox125', 'edge125'] } }
@@ -18,7 +18,11 @@ const GLASS = gif({
 })
 
 let clip: Buffer
+/** Noise, which needs enough data for several qualities. */
+let film: Buffer
 beforeAll(async () => {
+  const noise = ['-vf', 'noise=alls=40:allf=t+u', '-c:v', 'libx264', '-crf', '12', '-preset', 'ultrafast']
+  film = await video({ width: 854, height: 480, rate: 10, seconds: 3, extra: noise })
   clip = await video({ picture: 'gradients=speed=0.05:seed=3:n=6:type=spiral', sound: TONE, seconds: 0.5 })
 })
 
@@ -55,7 +59,7 @@ const frameworks: Record<'react' | 'vue' | 'svelte', Framework> = {
   },
 }
 
-interface Rendered extends Fixture {
+interface Rendered extends Fixture, Pick<Output, 'files' | 'read'> {
   /** What the server sends, without hashes and comments. */
   html: string
 }
@@ -72,6 +76,7 @@ async function render(
       'index.html': page(),
       'package.json': '{"type":"module"}',
       'a.mp4': clip,
+      'film.mp4': film,
       'a.gif': GIF,
       'glass.gif': GLASS,
       'painted.gif': painted,
@@ -90,8 +95,11 @@ async function render(
   }
   const html = await run()
   for (const [, file] of html.matchAll(/"\/(assets\/[^"]+)"/g)) expect(client.files).toContain(file)
+  expect(server.files.filter((file) => /m3u8|mp4/.test(file))).toEqual([])
   return {
     ...result,
+    files: client.files,
+    read: client.read,
     html: html
       .replace(/<!--.*?-->/g, '')
       .replace(/ data-v-\w+(?:="")?/g, '')
@@ -119,6 +127,24 @@ describe.each(['react', 'vue', 'svelte'] as const)('%s', (name) => {
     expect(html).toBe(`<main><video ${extras()} controls>${sources()}</video></main>`)
     const short = await render(name, `<video controls ${src} />`, { script })
     expect(short.html).toBe(html)
+  })
+
+  it('gets a stream', { timeout: 120_000 }, async () => {
+    const [load, url] =
+      name === 'vue' ? ['', 'src="./film.mp4"'] : [`import film from './film.mp4'`, 'src={film}']
+    const { html, files, read } = await render(name, `<video controls ${url}></video>`, {
+      script: load,
+      config: MODERN,
+      options: { poster: false, streaming: { minSeconds: 1 } },
+    })
+    const stream = `<source src="/assets/film-HASH.m3u8" type="application/vnd.apple.mpegurl; codecs='avc1'">`
+    const file = `<source src="/assets/film-HASH.mp4" type="video/mp4; codecs='av01'">`
+    expect(html).toBe(`<main><video width="854" height="480" controls>${stream}${file}</video></main>`)
+    // The browser build writes the parts, and the server build does not repeat them.
+    const lists = files.filter((path) => path.endsWith('/list.m3u8'))
+    expect(lists.map((path) => path.split('/').at(-2))).toEqual(['640x360', '854x480'])
+    const [folder] = /^[\da-f]{16}/m.exec((await read(/film-[^/]+m3u8$/)).toString())!
+    expect(lists[0]).toBe(`assets/${folder}/640x360/list.m3u8`)
   })
 
   it('gets one file when all browsers play it', async () => {
@@ -235,4 +261,22 @@ it('does nothing when code decides about the sources', async () => {
   // The import itself still gets a file that all browsers play.
   expect(html).toBe('<main><video><source src="/assets/a-HASH.mp4"></video></main>')
   expect(messages.join('\n')).not.toContain('Cannot')
+})
+
+it('works with Nuxt, which copies public/ itself and loads all files of a page early', async () => {
+  const { files, plugin } = frameworks.vue
+  // Nuxt gives Vite no path for `public/`, and reads the files of a page from the manifest.
+  const nuxt = { name: 'nuxt:test' }
+  const site = await fixture(
+    { ...files('<video src="/a.mp4" controls></video>'), 'nuxt.config.ts': '', 'public/a.mp4': clip },
+    {},
+    [plugin(), nuxt],
+  )
+  const output = await site.build({
+    publicDir: false,
+    build: { manifest: true, copyPublicDir: false, rolldownOptions: { input: 'main.js' } },
+  })
+  expect(output.files.filter((file) => file.endsWith('.mp4'))).toHaveLength(2)
+  const manifest = JSON.parse(await output.text('.vite/manifest.json')) as Record<string, { assets?: [] }>
+  expect(manifest['main.js']!.assets ?? []).toEqual([])
 })

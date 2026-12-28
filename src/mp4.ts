@@ -198,20 +198,20 @@ export function typeOf(file: Buffer): string {
   return codecs.length > 0 ? `video/mp4; codecs="${codecs.join(', ')}"` : 'video/mp4'
 }
 
-const numbers = (values: number[]): Buffer => {
+export const numbers = (values: number[]): Buffer => {
   const bytes = Buffer.alloc(values.length * 4)
   for (const [i, value] of values.entries()) bytes.writeUInt32BE(value, i * 4)
   return bytes
 }
 
 /** A list in the index of a file that ffmpeg wrote. It starts with a version and its length. */
-const listIn = (file: Buffer, { content }: Box, columns = 1): number[] =>
+export const listIn = (file: Buffer, { content }: Box, columns = 1): number[] =>
   Array.from({ length: file.readUInt32BE(content + 4) * columns }, (_, i) =>
     file.readUInt32BE(content + 8 + i * 4),
   )
 
 /** The pieces of a track, which take turns with those of other tracks. */
-interface Track {
+export interface Track {
   /** All boxes in the index of the track, by their name. */
   boxes: Map<string, Box>
   pieces: { offset: number; samples: Buffer[] }[]

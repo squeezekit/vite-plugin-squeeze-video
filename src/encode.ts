@@ -387,7 +387,7 @@ export function encode(
   crf: number,
   report: OnProgress = () => {},
 ): Promise<Buffer> {
-  const { sound, look, gif } = job
+  const { sound, look, gif, cuts } = job
   const heard =
     sound === false
       ? ['-an']
@@ -421,6 +421,7 @@ export function encode(
     const from = ['-loglevel', 'error', '-progress', 'pipe:1', '-i', `file:${source}`, '-map', '0:V:0']
     const pictures = ['-vf', filters, '-fps_mode', 'passthrough', ...videoArguments(job, crf)]
     if (gif) pictures.push(...timesOf(gif, job.format))
+    if (cuts) pictures.push('-force_key_frames', `expr:${cuts}`)
     const all = [...from, ...heard, '-sn', '-dn', ...PLAIN, ...pictures, '-movflags', '+faststart']
     await ffmpeg.run([...all, `file:${target}`], readProgress(report))
     const output = await readFile(target)

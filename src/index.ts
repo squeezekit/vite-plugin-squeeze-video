@@ -1,11 +1,14 @@
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import path from 'node:path'
 import {
   fail,
   originOf,
   publicFiles,
   resolveReplaced,
+  stopPrefetching,
   transformReplaced,
+  withPublicDir,
   type AssetReplacer,
   type FileTypes,
 } from '@squeezekit/core'
@@ -21,8 +24,16 @@ import { GIF_FILE } from './analyze.ts'
 import { VIDEO_FILE, createContext, forDev, forLibrary, type Context } from './context.ts'
 import { videoChanger } from './markup.ts'
 import { NAME, resolveOptions, type VideoOptions } from './options.ts'
+import { PLAYLIST_FILE, streamIn, writeParts, writeStream, type Stream } from './stream.ts'
 
-export type { Effort, SmallOptions, VideoFormat, VideoOptions, VideoSettings } from './options.ts'
+export type {
+  Effort,
+  SmallOptions,
+  StreamingOptions,
+  VideoFormat,
+  VideoOptions,
+  VideoSettings,
+} from './options.ts'
 
 const VIDEO_ID = /\.(?:mp4|m4v|mov|webm|mkv|avi|ogv)(?:$|\?)/i
 /** Files in the cache, by the short name that is the same on every computer. */
@@ -138,8 +149,8 @@ export function squeezeVideo(options: VideoOptions = {}): Plugin[] {
     apply: 'build',
     enforce: 'pre',
     configResolved(final) {
-      config = final
-      context = createContext(resolved, final)
+      config = withPublicDir(final)
+      context = createContext(resolved, config)
       compiler = compilerLoader(final.root)
     },
     buildStart() {
@@ -150,7 +161,12 @@ export function squeezeVideo(options: VideoOptions = {}): Plugin[] {
       filter: { id: [VIDEO_ID, SHORT_ID] },
       handler(id, importer, hookOptions) {
         const cached = context.cache.locate(id)
-        if (cached) return cached.replaceAll('\\', '/') + (/\?.*$/.exec(id)?.[0] ?? '')
+        if (cached) {
+          // Vite does not know that a playlist is a file with a URL.
+          const query = /\?.*$/.exec(id)?.[0] ?? ''
+          const isUnknown = PLAYLIST_FILE.test(cached) && !/[?&]url\b/.test(query)
+          return cached.replaceAll('\\', '/') + (isUnknown ? `?url&${query.slice(1)}` : query)
+        }
         if (!VIDEO_ID.test(id)) return undefined
         return resolveReplaced(this, [id, importer, hookOptions], replacer(this))
       },
@@ -187,12 +203,29 @@ export function squeezeVideo(options: VideoOptions = {}): Plugin[] {
     },
   }
 
+  /** The streams whose playlists are in the output, with the folder where each playlist is. */
+  const streamsOf = (bundle: Rolldown.OutputBundle): { stream: Stream; folder: string }[] =>
+    Object.values(bundle).flatMap((file) => {
+      const { streams } = context
+      if (streams.size === 0 || file.type !== 'asset' || !PLAYLIST_FILE.test(file.fileName)) return []
+      const stream = streams.get(streamIn(Buffer.from(file.source).toString()) ?? '')
+      return stream ? [{ stream, folder: path.posix.dirname(file.fileName) }] : []
+    })
+
   const output: Plugin = {
     name: `${NAME}:output`,
     apply: 'build',
     enforce: 'post',
-    async generateBundle() {
-      if (isServer(this) || !this.environment.config.build.copyPublicDir) return
+    async generateBundle(_, bundle, isWrite) {
+      // Somebody who builds without writing files gets all of them in the result.
+      for (const { stream, folder } of isWrite ? [] : streamsOf(bundle)) {
+        await writeParts(stream, (name, source) => {
+          this.emitFile({ type: 'asset', fileName: path.posix.join(folder, name), source })
+        })
+      }
+      if (isServer(this)) return
+      stopPrefetching(bundle, config, context.cache.dir)
+      if (!this.environment.config.build.copyPublicDir) return
       const files = await publicFiles(config, VIDEO_FILE)
       await Promise.all(
         files.map(async ({ file, name }) => {
@@ -201,6 +234,16 @@ export function squeezeVideo(options: VideoOptions = {}): Plugin[] {
           if (video) this.emitFile({ type: 'asset', fileName: name, source: await readFile(video) })
         }),
       )
+    },
+    /**
+     * Playlists name other files next to them, which works with every `base` and on every server. There can
+     * be hundreds, so they do not go through the bundle: Vite would keep all of them in the memory, and
+     * print a line for each one.
+     */
+    async writeBundle({ dir }, bundle) {
+      for (const { stream, folder } of dir === undefined ? [] : streamsOf(bundle)) {
+        await writeStream(stream, path.resolve(dir!, folder))
+      }
     },
     closeBundle() {
       context.report.print()
@@ -213,8 +256,8 @@ export function squeezeVideo(options: VideoOptions = {}): Plugin[] {
     apply: (_, { command, mode }) => command === 'serve' && mode !== 'test',
     enforce: 'pre',
     configResolved(final) {
-      config = final
-      context = forDev(createContext(resolved, final))
+      config = withPublicDir(final)
+      context = forDev(createContext(resolved, config))
       compiler = compilerLoader(final.root)
       final.server.fs.allow.push(normalizePath(context.cache.dir))
     },

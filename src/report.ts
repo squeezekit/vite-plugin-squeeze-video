@@ -4,6 +4,7 @@ import type { Logger } from 'vite'
 import { NAME } from './options.ts'
 import type { EncodeJob, FileFormat } from './plan.ts'
 import type { Choice } from './search.ts'
+import type { Quality, Stream } from './stream.ts'
 
 export interface Entry {
   before: number
@@ -18,6 +19,13 @@ export interface Entry {
     wasHdr: boolean
     isClear: boolean
   }
+}
+
+interface Streamed {
+  format: FileFormat
+  /** From the largest to the smallest. */
+  qualities: Pick<Quality, 'width' | 'height'>[]
+  stream: Pick<Stream, 'files' | 'bytes'>
 }
 
 export const FORMAT_NAMES: Record<FileFormat, string> = {
@@ -51,6 +59,8 @@ export class Report extends Messages {
   readonly #waiting = new Set<string>()
   /** Videos in `public/` that stay as they are, with their size. */
   readonly #kept = new Map<string, number>()
+  /** Videos with several qualities, by the name of their playlist. */
+  readonly #streams = new Map<string, Streamed & { name: string }>()
   /** When something was printed about videos that take long. */
   #told: number | undefined
 
@@ -71,6 +81,12 @@ export class Report extends Messages {
 
   kept(file: string, bytes: number): void {
     this.#kept.set(this.relative(file), bytes)
+  }
+
+  streamed(file: string, streamed: Streamed): void {
+    const name = this.relative(file)
+    const { format, stream } = streamed
+    this.#streams.set(`${name} ${format} ${stream.bytes}`, { ...streamed, name })
   }
 
   /** Says that a build still works on something. Quick ones print nothing. */
@@ -94,7 +110,8 @@ export class Report extends Messages {
     }
     const entries = [...this.#videos].toSorted(([a], [b]) => (a < b ? -1 : 1))
     const verbose = this.level === 'verbose'
-    if (this.level !== false && entries.length + this.#kept.size + (verbose ? this.reasons.size : 0) > 0) {
+    const known = entries.length + this.#kept.size + this.#streams.size
+    if (this.level !== false && known + (verbose ? this.reasons.size : 0) > 0) {
       const lines: string[] = []
       if (entries.length > 0) {
         const sum = (key: 'before' | 'after'): number =>
@@ -114,6 +131,22 @@ export class Report extends Messages {
           )
         }
       }
+      if (this.#streams.size > 0) {
+        const streams = [...this.#streams].toSorted(([a], [b]) => (a < b ? -1 : 1)).map(([, one]) => one)
+        const sum = (key: 'files' | 'bytes'): number =>
+          streams.reduce((total, { stream }) => total + stream[key], 0)
+        const videos = count(new Set(streams.map(({ name }) => name)).size, 'video')
+        lines.push(
+          `  ${videos} with several qualities for HLS: ${sum('files')} more files with ${formatBytes(sum('bytes'))}`,
+        )
+        if (verbose) {
+          for (const { name, format, qualities, stream } of streams) {
+            const sizes = qualities.map(({ width, height }) => `${width}x${height}`).join(', ')
+            const what = `${stream.files} files with ${formatBytes(stream.bytes)}`
+            lines.push(`    ${name}  ${FORMAT_NAMES[format]}, ${sizes}, ${what}`)
+          }
+        }
+      }
       if (this.#kept.size > 0) {
         const bytes = [...this.#kept.values()].reduce((total, size) => total + size, 0)
         lines.push(
@@ -129,6 +162,7 @@ export class Report extends Messages {
     this.#videos.clear()
     this.#waiting.clear()
     this.#kept.clear()
+    this.#streams.clear()
     this.#told = undefined
     this.clear()
   }

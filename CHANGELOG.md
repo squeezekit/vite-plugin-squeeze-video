@@ -4,6 +4,7 @@ This project follows [Semantic Versioning](https://semver.org).
 
 ## Unreleased
 
+- Adds the option `streaming` for long videos. Browsers change between several qualities while the video plays, so it starts soon with a slow connection too. This uses HLS in AV1 and H.264, which Safari, Chrome and Edge play without a script. All other browsers get the same files as before. It is off by default
 - Makes transparent videos smaller, and keeps their transparency. `<video src="./logo.mov">` gets HEVC for Safari and VP9 for all other browsers, with a transparent poster. This works for ProRes 4444, QuickTime Animation, PNG, VP9, VP8, HEVC with alpha and GIF. It needs an ffmpeg with `libx265` and `libvpx-vp9`. Without them, transparent videos stay as they are
 - Videos that could be transparent, but are not in any picture, become AV1 and H.264 now. Before, they stayed as they were
 - Fixes HEVC videos with alpha, which are the transparent videos for Safari. Before, they lost their transparency and got a background
@@ -13,6 +14,7 @@ This project follows [Semantic Versioning](https://semver.org).
 - Videos with less than 64 pixels on one side only get H.264. Newer Apple devices could not play the AV1 file, and showed nothing
 - Turns HDR videos, such as those from iPhones, into videos with normal colors. Before, they stayed as they were. They also get a poster now
 - Leaves Dolby Vision videos without a normal picture as they are. Before, they got wrong colors
+- Works better with Nuxt: finds videos in `public/`, encodes each video once instead of twice, and does not make browsers load all formats of a video early
 
 ## 0.3.0
 
