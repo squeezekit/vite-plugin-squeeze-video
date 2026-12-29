@@ -7,7 +7,7 @@ import sharp from 'sharp'
 import { createLogger, createServer, type InlineConfig } from 'vite'
 import { beforeAll, describe, expect, it } from 'vite-plus/test'
 import { analyze } from '../src/analyze.ts'
-import { TOO_SMALL, canBeAv1, encode } from '../src/encode.ts'
+import { encode } from '../src/encode.ts'
 import { picturesOf, readGif, withBrowserTimes } from '../src/gif.ts'
 import squeezeVideo, { type VideoOptions } from '../src/index.ts'
 import type { VideoFormat } from '../src/options.ts'
@@ -238,11 +238,17 @@ it('can be tried without a build', async () => {
   const real = (await encode(ffmpeg, file, job, 30)).length
   expect(bytes / real).toBeGreaterThan(0.5)
   expect(bytes / real).toBeLessThan(2)
-  // A video of a tiny GIF can be larger, and it is still what the plugin creates.
-  const tiny = gif({ width: 2, height: 2, pictures: [{ pixel: RED }, { pixel: GREEN }] })
-  const tried = await tryVideo(ffmpeg, await saved(tiny, 'gif'), true)
-  if (await canBeAv1(ffmpeg, { width: 2, height: 2 })) expect(tried.bytes).not.toBe(tiny.length)
-  else expect(tried).toMatchObject({ bytes: tiny.length, reason: TOO_SMALL })
+})
+
+it.each([2, 120])('can be tried with %i tiny pictures', async (count) => {
+  // ffmpeg stops here with AV1, because a picture needs more space than its pixels.
+  const pictures = Array.from({ length: count }, (_, i) => ({ pixel: i % 2 ? RED : GREEN }))
+  const file = await saved(gif({ width: 2, height: 2, pictures }), 'gif')
+  const { format, reason } = await tryVideo(ffmpeg, file, true)
+  expect({ format, reason }).toEqual({ format: 'H.264', reason: undefined })
+})
+
+it('cannot be tried when ffmpeg shows it in another way than browsers', async () => {
   expect(await tryVideo(ffmpeg, await saved(painted, 'gif'), true)).toMatchObject({
     bytes: painted.length,
     reason: expect.stringContaining('it is transparent'),

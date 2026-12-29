@@ -2,18 +2,14 @@ import { chmod, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import sharp from 'sharp'
 import { beforeAll, describe, expect, it } from 'vite-plus/test'
-import { findFfmpeg } from '@squeezekit/core/ffmpeg'
-import { TOO_SMALL, canBeAv1 } from '../src/encode.ts'
 import type { VideoOptions } from '../src/index.ts'
-import { TMP, fixture, page, type Output } from './helpers.ts'
+import { fixture, page, type Output } from './helpers.ts'
 import { SILENCE, TONE, about, frames, hdrVideo, video, type Color } from './videos.ts'
 
 /** Soft colors, which are much smaller in AV1. */
 const SOFT = 'gradients=speed=0.05:seed=3:n=6:type=spiral'
 const MODERN = { build: { target: ['chrome125', 'firefox125', 'edge125'] } }
 const FAST: VideoOptions = { effort: 'fast' }
-/** The encoder of Ubuntu 26.04 refuses videos with a side below 64 pixels. */
-const TINY = await canBeAv1((await findFfmpeg({ root: TMP }))!, { width: 16, height: 16 })
 
 let soft: Buffer
 /** Vite only copies one of several files with the same content. */
@@ -90,7 +86,7 @@ describe('scripts', () => {
     expect(messages.join()).toContain('skipped a.mp4: a new H.264 file would not be much smaller')
   })
 
-  it.skipIf(!TINY)('can be tiny', async () => {
+  it('can be tiny', async () => {
     // VMAF crashes for them, so nothing is measured.
     const tiny = await video({ width: 16, height: 16, extra: ['-c:v', 'libx264', '-crf', '0'] })
     const script = `import a from './a.mp4'\nconsole.log(a)`
@@ -99,37 +95,19 @@ describe('scripts', () => {
       { ...FAST, formats: ['av1'] },
     )
     const output = await build({ build: { assetsInlineLimit: 0 } })
-    expect(await about(await output.read(/mp4$/))).toMatchObject({ codec: 'av1', width: 16, height: 16 })
+    // Not every encoder and not every device can do that with AV1.
+    expect(await about(await output.read(/mp4$/))).toMatchObject({ codec: 'h264', width: 16, height: 16 })
   })
 
-  it('get no AV1 for Safari when a side is shorter than its decoder needs', async () => {
+  it('are H.264 when a side is shorter than the decoder of Safari needs', async () => {
     const files = { 'main.js': '', 'a.mp4': await video({ picture: SOFT, width: 320, height: 62 }) }
     const body = '<video src="./a.mp4"></video>'
     const { build } = await fixture({ ...files, 'index.html': html(body) }, { ...FAST, poster: false })
     const all = await build({ build: { assetsInlineLimit: 0 } })
     expect(tidy(await all.text('index.html'))).toBe('<video width="320" height="62" src="a.mp4"></video>')
     expect((await about(await all.read(/mp4$/))).codec).toBe('h264')
-    if (!TINY) return
     const modern = await build({ build: { assetsInlineLimit: 0, ...MODERN.build } })
-    expect((await about(await modern.read(/mp4$/))).codec).toBe('av1')
-  })
-
-  it.skipIf(process.platform === 'win32')('stay when an older encoder cannot be so small', async () => {
-    const tiny = await video({ width: 48, height: 48, extra: ['-c:v', 'libx264', '-crf', '0'] })
-    const { build, root, messages } = await fixture(
-      {
-        'index.html': page(),
-        'main.js': `import a from './a.mp4'\nconsole.log(a)`,
-        'a.mp4': tiny,
-        ffmpeg: `#!/bin/sh\ncase "$*" in *color=s=48x48*) exit 1;; *) exec ffmpeg "$@";; esac\n`,
-      },
-      { ...FAST, formats: ['av1'], ffmpeg: './ffmpeg', report: 'verbose' },
-    )
-    await chmod(path.join(root, 'ffmpeg'), 0o755)
-    const output = await build({ build: { assetsInlineLimit: 0 } })
-    // Only its index moves to the front.
-    expect((await about(await output.read(/mp4$/))).codec).toBe('h264')
-    expect(messages.join()).toContain(TOO_SMALL)
+    expect((await about(await modern.read(/mp4$/))).codec).toBe('h264')
   })
 
   it('get the settings for their videos', async () => {
@@ -228,6 +206,23 @@ describe('HTML', () => {
       [480, 192],
       [480, 192],
     ])
+  })
+
+  it('gives small screens H.264 when AV1 cannot be so small', async () => {
+    const banner = await video({
+      picture: 'mandelbrot=start_scale=0.01',
+      width: 1200,
+      height: 80,
+      seconds: 1,
+    })
+    const { build } = await fixture(
+      { 'index.html': html('<video src="./a.mp4"></video>'), 'main.js': '', 'a.mp4': banner },
+      { ...FAST, small: { width: 480, screen: 500 }, poster: false, dimensions: false },
+    )
+    const output = await build(MODERN)
+    expect(tidy(await output.text('index.html'))).toBe(
+      `<video><source src="a.mp4" ${AV1} media="(min-width: 501px)" /><source src="a-small.mp4" ${H264} /></video>`,
+    )
   })
 
   it('completes the sources that an element has', async () => {

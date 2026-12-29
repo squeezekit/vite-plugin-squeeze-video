@@ -20,7 +20,7 @@ import { TEXTURE_TOOLS } from '@squeezekit/core/textures'
 import { createFilter, type ResolvedConfig } from 'vite'
 import { ALPHA_VERSION, alphaLayer, isVisible, withAlpha } from './alpha.ts'
 import { GIF_FILE, analyze, type Analysis } from './analyze.ts'
-import { FORMATS, SMALLEST_AV1, TOO_SMALL, WEBM_SOUND_ENCODER, canBeAv1, encode } from './encode.ts'
+import { FORMATS, WEBM_SOUND_ENCODER, encode, isTooSmallForAv1 } from './encode.ts'
 import { CUTS, cutMovie } from './fragments.ts'
 import { GIF_VERSION } from './gif.ts'
 import { cleanMp4, typeOf } from './mp4.ts'
@@ -275,7 +275,9 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
     } else if (encoder) {
       const name = encoder === FORMATS.av1.encoder ? 'AV1' : 'H.264'
       report.warn(`${ffmpeg.file} ${ffmpeg.version} has no ${encoder}, so there are no new ${name} files.`)
-      if (GIF_FILE.test(file) && encoder === FORMATS[common].encoder) keep(file, `ffmpeg has no ${encoder}`)
+      // With H.264 for all browsers, there can still be a file without AV1.
+      const isLast = common === 'av1' || encoder !== FORMATS.av1.encoder
+      if (GIF_FILE.test(file) && isLast) keep(file, `ffmpeg has no ${encoder}`)
       return undefined
     }
     return ffmpeg
@@ -370,14 +372,9 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
     }
     const { maxSize, quality, sound } = settings
     const look = lookOf(analysis, step?.size ?? maxSize, maxWidth)
-    if (format === 'av1' && Math.min(look.width, look.height) < SMALLEST_AV1) {
-      // Safari says that it plays these files. Then its decoder fails, and it tries no other file.
-      if (common !== 'av1') return undefined
-      const ffmpeg = await findFfmpeg({ root, chosen: options.ffmpeg })
-      if (ffmpeg?.encoders.has(FORMATS.av1.encoder) && !(await canBeAv1(ffmpeg, look))) {
-        keep(file, TOO_SMALL)
-        return undefined
-      }
+    if (format === 'av1' && isTooSmallForAv1(look)) {
+      // Browsers that play AV1 also play H.264.
+      return common === 'av1' ? encoded(file, 'h264', unheard, maxWidth, isDraft, step) : undefined
     }
     if (format === 'hevc' && Math.min(look.width, look.height) < SMALLEST_HEVC) {
       problems.set(file, 'it is transparent, and too small for the encoder')
@@ -732,6 +729,8 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
         // A phone that plays AV1 would otherwise load the large file.
         const limit = Math.min(...large.map(({ bytes }) => bytes)) * SMALLER
         for (const [i, result] of list.entries()) {
+          // Both formats are the same H.264 file when the video is too small for AV1.
+          if (tiny.some(({ file: known }) => known === result?.file)) continue
           if (result && result.bytes < (formats[i] === common ? fallback.bytes * SMALLER : limit)) {
             tiny.push(result)
           }
@@ -743,7 +742,8 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
       if (tiny.length === 0) return [...playlists, ...large.map(versionOf)]
 
       const list = [...forLarge(large.map(versionOf)), ...tiny.map(versionOf)]
-      const hasCommon = tiny.some(({ entry }) => entry.video!.format === common)
+      // A very small version is H.264, also when all browsers play AV1.
+      const hasCommon = tiny.some(({ entry }) => [common, 'h264'].includes(entry.video!.format))
       return hasCommon ? list : [...list, versionOf(fallback)]
     },
     async draft(file) {

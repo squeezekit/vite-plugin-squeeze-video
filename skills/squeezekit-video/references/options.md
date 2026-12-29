@@ -11,7 +11,7 @@ All options are optional. Your editor completes them and shows these description
 
 The formats of new files, best first. `'auto'` uses AV1, and H.264 for browsers and devices that cannot play it. A script only gets one file, in a format that all browsers in [`build.target`](https://vite.dev/config/build-options#build-target) play. This is H.264 as long as the target contains Safari.
 
-A list sets the formats yourself. `['h264']` makes builds much faster, and `['av1']` writes no H.264, also when a browser needs it.
+A list sets the formats yourself. `['h264']` makes builds much faster, and `['av1']` writes no H.264, also when a browser needs it. Only videos with less than 64 pixels on one side are always H.264, because not every device plays them as AV1.
 
 This option is not for transparent videos. They become [HEVC and VP9](how-it-works.md#transparent-videos), because no other formats show them in all browsers.
 

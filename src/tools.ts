@@ -15,8 +15,7 @@ import {
   withFilters,
   withFolder,
   withTemporary,
-  TOO_SMALL,
-  canBeAv1,
+  isTooSmallForAv1,
 } from './encode.ts'
 import { WORTH_IT } from './context.ts'
 import { cannotPaint, lookOf, planJob, reasonToKeep } from './plan.ts'
@@ -27,7 +26,7 @@ export interface TriedVideo {
   bytes: number
   seconds: number
   /** What it would become. Transparent videos also need HEVC for Safari. */
-  format: 'AV1' | 'VP9'
+  format: 'AV1' | 'H.264' | 'VP9'
   /** Why the video has to stay as it is. */
   reason?: string
 }
@@ -42,16 +41,18 @@ export async function tryVideo(ffmpeg: Ffmpeg, file: string, unheard: boolean): 
   const { seconds, sound: heard } = analysis
   const look = lookOf(analysis, false)
   const isClear = look.alpha !== undefined
+  const format = isClear ? 'vp9' : isTooSmallForAv1(look) ? 'h264' : 'av1'
+  const name = ({ vp9: 'VP9', h264: 'H.264', av1: 'AV1' } as const)[format]
   const missing = [FORMATS.hevc, FORMATS.vp9].find(({ encoder }) => !ffmpeg.encoders.has(encoder))
   const reason =
     reasonToKeep(analysis, true) ??
     cannotPaint(look, ffmpeg) ??
     (isClear && missing ? `it is transparent, and ffmpeg has no ${missing.encoder}` : undefined) ??
-    (!isClear && !(await canBeAv1(ffmpeg, look)) ? TOO_SMALL : undefined)
-  const name = isClear ? 'VP9' : 'AV1'
+    (format === 'h264' && !ffmpeg.encoders.has(FORMATS.h264.encoder)
+      ? `ffmpeg has no ${FORMATS.h264.encoder}`
+      : undefined)
   if (reason) return { bytes: size, seconds, format: name, reason }
   const settings = { effort: 'fast', sound: 'auto' } as const
-  const format = isClear ? 'vp9' : 'av1'
   const job = planJob(analysis, look, format, settings, unheard)
   const { gif } = analysis
   const parts = samples(seconds, gif)
@@ -67,7 +68,7 @@ export async function tryVideo(ffmpeg: Ffmpeg, file: string, unheard: boolean): 
       '[v]',
       '-an',
     ]
-    const plain = ['-fps_mode', 'passthrough', ...videoArguments(job, FORMATS.av1.usual)]
+    const plain = ['-fps_mode', 'passthrough', ...videoArguments(job, FORMATS[format].usual)]
     await ffmpeg.run([...from, ...plain, `file:${target}`])
     return (await stat(target)).size
   }

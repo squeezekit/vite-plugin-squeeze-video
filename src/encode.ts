@@ -38,38 +38,14 @@ const hevcParameters = (keyEvery: number, isMask: boolean): string =>
     ...(isMask ? ['range=full:psy-rd=0:psy-rdoq=0:aq-mode=0:cutree=0'] : []),
   ].join(':')
 
-interface Size {
-  width: number
-  height: number
-}
-
-/** With a shorter side, not every AV1 file can be created, and not every device can play it. */
-export const SMALLEST_AV1 = 64
-export const TOO_SMALL = 'it is too small for the AV1 encoder of this ffmpeg'
-
-const tried = new WeakMap<Ffmpeg, Map<string, Promise<boolean>>>()
 /**
- * Whether the AV1 encoder takes videos of this size. SVT-AV1 2.3, which Ubuntu 26.04 has, refuses a
- * side below `SMALLEST_AV1`. Others have their own limits, so this asks the encoder.
+ * Videos with a shorter side always become H.264. Safari says that it plays AV1 files of this size. Then
+ * its decoder fails, and it tries no other file. SVT-AV1 2.3, which Ubuntu 26.04 has, refuses them, and
+ * ffmpeg 9 stops when the pictures are only a few pixels large.
  */
-export async function canBeAv1(ffmpeg: Ffmpeg, { width, height }: Size): Promise<boolean> {
-  if (Math.min(width, height) >= SMALLEST_AV1) return true
-  const sizes = tried.get(ffmpeg) ?? new Map<string, Promise<boolean>>()
-  tried.set(ffmpeg, sizes)
-  const size = `${width}x${height}`
-  let known = sizes.get(size)
-  if (!known) {
-    const picture = ['-f', 'lavfi', '-i', `color=s=${size}:r=25:d=0.04`]
-    known = ffmpeg
-      .run(['-loglevel', 'error', ...picture, '-c:v', FORMATS.av1.encoder, '-f', 'null', '-'])
-      .then(
-        () => true,
-        () => false,
-      )
-    sizes.set(size, known)
-  }
-  return known
-}
+const SMALLEST_AV1 = 64
+export const isTooSmallForAv1 = ({ width, height }: { width: number; height: number }): boolean =>
+  Math.min(width, height) < SMALLEST_AV1
 
 /**
  * `careful` is as far as the search goes. VMAF likes smooth pictures, and says that everything
