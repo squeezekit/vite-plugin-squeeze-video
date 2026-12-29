@@ -2,7 +2,7 @@
 
 This project follows [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 0.4.1
 
 - Videos with less than 64 pixels on one side are always H.264 now, also with [`formats: ['av1']`](docs/options.md#formats) and when all browsers of the project play AV1. Before, builds stopped with the ffmpeg of Ubuntu 26.04, and in rare cases with other versions, such as at a GIF with 2x2 pixels
 - On Windows, the message about a missing ffmpeg counted some videos twice

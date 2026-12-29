@@ -1,6 +1,6 @@
 {
   "name": "@squeezekit/vite-plugin-squeeze-video",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Vite plugin that makes videos smaller at build time, with AV1, H.264, posters and a version for small screens.",
   "keywords": [
     "av1",
