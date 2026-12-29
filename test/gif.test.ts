@@ -7,7 +7,7 @@ import sharp from 'sharp'
 import { createLogger, createServer, type InlineConfig } from 'vite'
 import { beforeAll, describe, expect, it } from 'vite-plus/test'
 import { analyze } from '../src/analyze.ts'
-import { encode } from '../src/encode.ts'
+import { TOO_SMALL, canBeAv1, encode } from '../src/encode.ts'
 import { picturesOf, readGif, withBrowserTimes } from '../src/gif.ts'
 import squeezeVideo, { type VideoOptions } from '../src/index.ts'
 import type { VideoFormat } from '../src/options.ts'
@@ -219,8 +219,8 @@ describe.each(['av1', 'h264'] as const)('a GIF in %s', (format: VideoFormat) => 
 
   it('gets one more pixel when a side is odd, and no blur', async () => {
     const pixel = (x: number): number => (x % 2 ? BLACK : WHITE)
-    const content = await make(gif({ width: 65, height: 47, pictures: [{ pixel }, { pixel }] }))
-    expect(await about(content)).toMatchObject({ width: 66, height: 48, frames: 2 })
+    const content = await make(gif({ width: 129, height: 95, pictures: [{ pixel }, { pixel }] }))
+    expect(await about(content)).toMatchObject({ width: 130, height: 96, frames: 2 })
     const columns = await Promise.all([20, 21, 40, 41].map((x) => colorAt(content, 0, x, 20)))
     expect(columns.map(([red]) => Math.round(red! / 255))).toEqual([1, 0, 1, 0])
   })
@@ -240,7 +240,9 @@ it('can be tried without a build', async () => {
   expect(bytes / real).toBeLessThan(2)
   // A video of a tiny GIF can be larger, and it is still what the plugin creates.
   const tiny = gif({ width: 2, height: 2, pictures: [{ pixel: RED }, { pixel: GREEN }] })
-  expect((await tryVideo(ffmpeg, await saved(tiny, 'gif'), true)).bytes).not.toBe(tiny.length)
+  const tried = await tryVideo(ffmpeg, await saved(tiny, 'gif'), true)
+  if (await canBeAv1(ffmpeg, { width: 2, height: 2 })) expect(tried.bytes).not.toBe(tiny.length)
+  else expect(tried).toMatchObject({ bytes: tiny.length, reason: TOO_SMALL })
   expect(await tryVideo(ffmpeg, await saved(painted, 'gif'), true)).toMatchObject({
     bytes: painted.length,
     reason: expect.stringContaining('it is transparent'),
@@ -532,7 +534,10 @@ describe('vite dev', () => {
       await changed
       const [, next] = /<video id="a" src="([^"]+)"/.exec(await text())!
       expect(next).not.toBe(src)
-      expect((await about(await readFile(next!.replace(/^\/@fs/, '')))).frames).toBe(2)
+      expect(
+        (await about(await readFile(next!.replace(process.platform === 'win32' ? '/@fs/' : '/@fs', ''))))
+          .frames,
+      ).toBe(2)
     } finally {
       await server.close()
     }

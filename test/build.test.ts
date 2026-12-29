@@ -2,14 +2,18 @@ import { chmod, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import sharp from 'sharp'
 import { beforeAll, describe, expect, it } from 'vite-plus/test'
+import { findFfmpeg } from '@squeezekit/core/ffmpeg'
+import { TOO_SMALL, canBeAv1 } from '../src/encode.ts'
 import type { VideoOptions } from '../src/index.ts'
-import { fixture, page, type Output } from './helpers.ts'
+import { TMP, fixture, page, type Output } from './helpers.ts'
 import { SILENCE, TONE, about, frames, hdrVideo, video, type Color } from './videos.ts'
 
 /** Soft colors, which are much smaller in AV1. */
 const SOFT = 'gradients=speed=0.05:seed=3:n=6:type=spiral'
 const MODERN = { build: { target: ['chrome125', 'firefox125', 'edge125'] } }
 const FAST: VideoOptions = { effort: 'fast' }
+/** The encoder of Ubuntu 26.04 refuses videos with a side below 64 pixels. */
+const TINY = await canBeAv1((await findFfmpeg({ root: TMP }))!, { width: 16, height: 16 })
 
 let soft: Buffer
 /** Vite only copies one of several files with the same content. */
@@ -86,7 +90,7 @@ describe('scripts', () => {
     expect(messages.join()).toContain('skipped a.mp4: a new H.264 file would not be much smaller')
   })
 
-  it('can be tiny', async () => {
+  it.skipIf(!TINY)('can be tiny', async () => {
     // VMAF crashes for them, so nothing is measured.
     const tiny = await video({ width: 16, height: 16, extra: ['-c:v', 'libx264', '-crf', '0'] })
     const script = `import a from './a.mp4'\nconsole.log(a)`
@@ -105,8 +109,27 @@ describe('scripts', () => {
     const all = await build({ build: { assetsInlineLimit: 0 } })
     expect(tidy(await all.text('index.html'))).toBe('<video width="320" height="62" src="a.mp4"></video>')
     expect((await about(await all.read(/mp4$/))).codec).toBe('h264')
+    if (!TINY) return
     const modern = await build({ build: { assetsInlineLimit: 0, ...MODERN.build } })
     expect((await about(await modern.read(/mp4$/))).codec).toBe('av1')
+  })
+
+  it.skipIf(process.platform === 'win32')('stay when an older encoder cannot be so small', async () => {
+    const tiny = await video({ width: 48, height: 48, extra: ['-c:v', 'libx264', '-crf', '0'] })
+    const { build, root, messages } = await fixture(
+      {
+        'index.html': page(),
+        'main.js': `import a from './a.mp4'\nconsole.log(a)`,
+        'a.mp4': tiny,
+        ffmpeg: `#!/bin/sh\ncase "$*" in *color=s=48x48*) exit 1;; *) exec ffmpeg "$@";; esac\n`,
+      },
+      { ...FAST, formats: ['av1'], ffmpeg: './ffmpeg', report: 'verbose' },
+    )
+    await chmod(path.join(root, 'ffmpeg'), 0o755)
+    const output = await build({ build: { assetsInlineLimit: 0 } })
+    // Only its index moves to the front.
+    expect((await about(await output.read(/mp4$/))).codec).toBe('h264')
+    expect(messages.join()).toContain(TOO_SMALL)
   })
 
   it('get the settings for their videos', async () => {

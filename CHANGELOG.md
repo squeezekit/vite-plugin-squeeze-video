@@ -2,6 +2,11 @@
 
 This project follows [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+- Fixes builds that stop with "Nothing was written into output file" when a video has less than 64 pixels on one side, all browsers of the project play AV1, and the AV1 encoder is an older one, such as SVT-AV1 2.3 in Ubuntu 26.04. The video stays as it is now
+- On Windows, the message about a missing ffmpeg counted some videos twice
+
 ## 0.4.0
 
 - Adds the option `streaming` for long videos. Browsers change between several qualities while the video plays, so it starts soon with a slow connection too. This uses HLS in AV1 and H.264, which Safari, Chrome and Edge play without a script. All other browsers get the same files as before. It is off by default

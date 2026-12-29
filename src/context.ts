@@ -20,7 +20,7 @@ import { TEXTURE_TOOLS } from '@squeezekit/core/textures'
 import { createFilter, type ResolvedConfig } from 'vite'
 import { ALPHA_VERSION, alphaLayer, isVisible, withAlpha } from './alpha.ts'
 import { GIF_FILE, analyze, type Analysis } from './analyze.ts'
-import { FORMATS, WEBM_SOUND_ENCODER, encode } from './encode.ts'
+import { FORMATS, SMALLEST_AV1, TOO_SMALL, WEBM_SOUND_ENCODER, canBeAv1, encode } from './encode.ts'
 import { CUTS, cutMovie } from './fragments.ts'
 import { GIF_VERSION } from './gif.ts'
 import { cleanMp4, typeOf } from './mp4.ts'
@@ -92,8 +92,6 @@ const LARGEST = 2 ** 31 - 1
 export const WORTH_IT = 0.85
 /** A second file for the same video has to be at least this much smaller. */
 const SMALLER = 0.9
-/** Safari says that it plays smaller AV1 files too. Then its decoder fails, and it tries no other file. */
-const SMALLEST_AV1 = 64
 /** x265 writes nothing for smaller pictures. */
 const SMALLEST_HEVC = 16
 /** A small version needs this much more pixels in the width of the large one. */
@@ -372,8 +370,14 @@ export function createContext(options: ResolvedOptions, config: ResolvedConfig):
     }
     const { maxSize, quality, sound } = settings
     const look = lookOf(analysis, step?.size ?? maxSize, maxWidth)
-    if (format === 'av1' && common !== 'av1' && Math.min(look.width, look.height) < SMALLEST_AV1) {
-      return undefined
+    if (format === 'av1' && Math.min(look.width, look.height) < SMALLEST_AV1) {
+      // Safari says that it plays these files. Then its decoder fails, and it tries no other file.
+      if (common !== 'av1') return undefined
+      const ffmpeg = await findFfmpeg({ root, chosen: options.ffmpeg })
+      if (ffmpeg?.encoders.has(FORMATS.av1.encoder) && !(await canBeAv1(ffmpeg, look))) {
+        keep(file, TOO_SMALL)
+        return undefined
+      }
     }
     if (format === 'hevc' && Math.min(look.width, look.height) < SMALLEST_HEVC) {
       problems.set(file, 'it is transparent, and too small for the encoder')

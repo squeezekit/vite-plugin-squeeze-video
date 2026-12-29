@@ -18,6 +18,8 @@ import { TMP, ffmpeg as run, fixture, page, project, type Files, type Output } f
 import { GLASS_VP9, ORANGE, TONE, about, clearPicture, clearVideo, hdrVideo, saved, video } from './videos.ts'
 
 const FAST: VideoOptions = { effort: 'fast' }
+/** The Windows computers of GitHub need more than half a minute. */
+const SLOW = { timeout: 120_000 }
 /** All of these browsers show transparent VP9. */
 const MODERN = { build: { target: ['chrome125', 'firefox125', 'edge125'], assetsInlineLimit: 0 } }
 const FILES = { build: { assetsInlineLimit: 0 } }
@@ -204,7 +206,7 @@ describe('the analysis', () => {
     expect(reasonToKeep(failed, true)).toBe('it is transparent, and ffmpeg cannot read that')
   })
 
-  it('measures the quality of the edges too', async () => {
+  it('measures the quality of the edges too', SLOW, async () => {
     if (!ffmpeg.filters.has('libvmaf')) return
     /** Changes the new files before they are measured. */
     const spoiled = (filter: string): Ffmpeg => ({
@@ -280,7 +282,7 @@ describe('pages', () => {
     expect(messages).toMatch(/a\.mov .* (?:HEVC|VP9), 160x90, .*transparent/)
   })
 
-  it('get sound that both files can contain', async () => {
+  it('get sound that both files can contain', SLOW, async () => {
     const mov = await clearVideo({ sound: TONE, extra: ['-c:v', 'qtrle', '-c:a', 'pcm_s16le'] })
     const { output, text } = await built('<video src="./a.mov" controls></video>', { 'a.mov': mov })
     expect(text).toContain(SAFARI('a', ', mp4a.40.2') + OTHERS('a', ', opus'))
@@ -478,7 +480,9 @@ describe('GIF files', () => {
       const file = await saved(content, extension)
       const rows = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v', ...show, file])
       const times = rows.toString().trim().split('\n')
-      expect(times.map((row) => row.split(',').map((value) => Math.round(Number(value) * 100)))).toEqual([
+      // ffprobe 8 writes one more comma.
+      const numbers = times.map((row) => row.split(',').slice(0, 2).map(Number))
+      expect(numbers.map((row) => row.map((value) => Math.round(value * 100)))).toEqual([
         [0, 10],
         [10, 30],
         [40, 5],

@@ -15,6 +15,8 @@ import {
   withFilters,
   withFolder,
   withTemporary,
+  TOO_SMALL,
+  canBeAv1,
 } from './encode.ts'
 import { WORTH_IT } from './context.ts'
 import { cannotPaint, lookOf, planJob, reasonToKeep } from './plan.ts'
@@ -44,7 +46,8 @@ export async function tryVideo(ffmpeg: Ffmpeg, file: string, unheard: boolean): 
   const reason =
     reasonToKeep(analysis, true) ??
     cannotPaint(look, ffmpeg) ??
-    (isClear && missing ? `it is transparent, and ffmpeg has no ${missing.encoder}` : undefined)
+    (isClear && missing ? `it is transparent, and ffmpeg has no ${missing.encoder}` : undefined) ??
+    (!isClear && !(await canBeAv1(ffmpeg, look)) ? TOO_SMALL : undefined)
   const name = isClear ? 'VP9' : 'AV1'
   if (reason) return { bytes: size, seconds, format: name, reason }
   const settings = { effort: 'fast', sound: 'auto' } as const
