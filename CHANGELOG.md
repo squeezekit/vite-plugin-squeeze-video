@@ -2,7 +2,7 @@
 
 This project follows [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 0.4.0
 
 - Adds the option `streaming` for long videos. Browsers change between several qualities while the video plays, so it starts soon with a slow connection too. This uses HLS in AV1 and H.264, which Safari, Chrome and Edge play without a script. All other browsers get the same files as before. It is off by default
 - Makes transparent videos smaller, and keeps their transparency. `<video src="./logo.mov">` gets HEVC for Safari and VP9 for all other browsers, with a transparent poster. This works for ProRes 4444, QuickTime Animation, PNG, VP9, VP8, HEVC with alpha and GIF. It needs an ffmpeg with `libx265` and `libvpx-vp9`. Without them, transparent videos stay as they are

@@ -164,7 +164,7 @@ There is also an [llms.txt](llms.txt) with a short summary and links to all docu
 
 ## Roadmap
 
-Everything from the first list is done. If you need something else, please [open an issue](https://github.com/squeezekit/vite-plugin-squeeze-video/issues).
+Everything that was planned here is done. If you need something else, please [open an issue](https://github.com/squeezekit/vite-plugin-squeeze-video/issues).
 
 ## Contributing
 

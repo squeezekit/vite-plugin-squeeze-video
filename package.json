@@ -1,6 +1,6 @@
 {
   "name": "@squeezekit/vite-plugin-squeeze-video",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Vite plugin that makes videos smaller at build time, with AV1, H.264, posters and a version for small screens.",
   "keywords": [
     "av1",
@@ -58,15 +58,15 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@squeezekit/core": "^0.3.0",
+    "@squeezekit/core": "^0.3.1",
     "magic-string": "^1.5.3",
     "sharp": "^0.35.6"
   },
   "devDependencies": {
-    "@squeezekit/vite-plugin-squeeze-3d": "^0.3.0",
-    "@squeezekit/vite-plugin-squeeze-audio": "^0.3.0",
-    "@squeezekit/vite-plugin-squeeze-fonts": "^0.3.0",
-    "@squeezekit/vite-plugin-squeeze-images": "^0.3.0",
+    "@squeezekit/vite-plugin-squeeze-3d": "^0.4.0",
+    "@squeezekit/vite-plugin-squeeze-audio": "^0.4.0",
+    "@squeezekit/vite-plugin-squeeze-fonts": "^0.4.0",
+    "@squeezekit/vite-plugin-squeeze-images": "^0.4.0",
     "@sveltejs/vite-plugin-svelte": "^7.4.0",
     "@types/node": "^26.6.12",
     "@vitejs/plugin-react": "^6.4.0",
